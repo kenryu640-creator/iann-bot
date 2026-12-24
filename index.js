@@ -99,10 +99,11 @@ async function startBot() {
   sock.ev.on("connection.update", async (update) => {
     const { connection, lastDisconnect, qr } = update;
 
-    if (qr) {
-      console.log("QR WHATSAPP IAN:");
-      qrcode.generate(qr, { small: true });
-    }
+  if (qr) {
+  currentQR = qr;
+  console.log("QR WhatsApp Ian tersedia.");
+}
+  
 
     if (connection === "connecting") {
       console.log("Ian sedang menghubungkan WhatsApp...");
