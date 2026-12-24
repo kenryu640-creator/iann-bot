@@ -15,11 +15,45 @@ let reconnecting = false;
 let currentQR = "";
 
 const server = createServer((req, res) => {
-  if (req.url === "/qr") {
+  const url = new URL(req.url, "http://localhost");
+  const token = process.env.QR_PAGE_TOKEN;
+
+  if (!token || url.searchParams.get("token") !== token) {
+    res.statusCode = 401;
+    res.end("Akses ditolak");
+    return;
+  }
+
+  if (url.pathname === "/qr") {
     if (!currentQR) {
-      res.end("QR belum tersedia. Tunggu sebentar.");
+      res.end("QR belum tersedia");
       return;
     }
+
+    res.setHeader("Content-Type", "text/html");
+    res.end(`
+      <html>
+        <body style="text-align:center;background:#111;color:white">
+          <h2>QR WhatsApp Ian</h2>
+          <img src="/qr.png?token=${encodeURIComponent(token)}" width="300">
+        </body>
+      </html>
+    `);
+  } else if (url.pathname === "/qr.png") {
+    if (!currentQR) {
+      res.statusCode = 404;
+      res.end("QR belum tersedia");
+      return;
+    }
+
+    res.setHeader("Content-Type", "image/png");
+    QRCode.toBuffer(currentQR).then(buffer => res.end(buffer));
+  } else {
+    res.end("Ian Bot aktif");
+  }
+});
+
+server.listen(process.env.PORT || 8080, "0.0.0.0");
 
     res.setHeader("Content-Type", "text/html");
     res.end(`
