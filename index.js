@@ -64,7 +64,7 @@ async function startBot() {
 
   sock.ev.on("connection.update", (update) => {
     const { connection, lastDisconnect, qr } = update;
-
+console.log("STATUS KONEKSI:", update);
     if (qr) {
       console.log("Scan QR WhatsApp:", qr);
     }
