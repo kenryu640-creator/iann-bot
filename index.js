@@ -5,10 +5,12 @@ import makeWASocket, {
 } from "@whiskeysockets/baileys";
 
 import P from "pino";
+import qrcode from "qrcode-terminal";
 
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
 
 const memory = new Map();
+let reconnecting = false;
 
 async function askAI(jid, message) {
   if (!memory.has(jid)) memory.set(jid, []);
@@ -29,7 +31,7 @@ async function askAI(jid, message) {
         messages: [
           {
             role: "system",
-            content: "Kamu adalah asisten AI WhatsApp yang ramah. Jawab menggunakan bahasa Indonesia."
+            content: "Kamu adalah Ian, asisten AI WhatsApp yang ramah. Jawab menggunakan bahasa Indonesia."
           },
           ...history.slice(-10)
         ]
@@ -45,7 +47,6 @@ async function askAI(jid, message) {
   const answer = data.choices[0].message.content;
 
   history.push({ role: "assistant", content: answer });
-
   memory.set(jid, history.slice(-10));
 
   return answer;
@@ -62,24 +63,39 @@ async function startBot() {
 
   sock.ev.on("creds.update", saveCreds);
 
-  sock.ev.on("connection.update", (update) => {
+  sock.ev.on("connection.update", async (update) => {
     const { connection, lastDisconnect, qr } = update;
-console.log("STATUS KONEKSI:", update);
+
     if (qr) {
-      console.log("Scan QR WhatsApp:", qr);
+      console.log("QR WHATSAPP IAN:");
+      qrcode.generate(qr, { small: true });
+    }
+
+    if (connection === "connecting") {
+      console.log("Ian sedang menghubungkan WhatsApp...");
     }
 
     if (connection === "open") {
-      console.log("WhatsApp AI Bot berhasil aktif!");
+      console.log("Ian berhasil terhubung ke WhatsApp!");
     }
 
     if (connection === "close") {
       const code = lastDisconnect?.error?.output?.statusCode;
 
-      if (code !== DisconnectReason.loggedOut) {
-        startBot();
-      } else {
-        console.log("Silakan login ulang.");
+      console.log("Koneksi WhatsApp terputus:", code);
+
+      if (
+        code !== DisconnectReason.loggedOut &&
+        !reconnecting
+      ) {
+        reconnecting = true;
+
+        setTimeout(async () => {
+          reconnecting = false;
+          await startBot();
+        }, 5000);
+      } else if (code === DisconnectReason.loggedOut) {
+        console.log("Login ulang diperlukan.");
       }
     }
   });
@@ -110,10 +126,10 @@ console.log("STATUS KONEKSI:", update);
 
         await sock.sendPresenceUpdate("paused", jid);
       } catch (error) {
-        console.error(error);
+        console.error("Kesalahan:", error);
 
         await sock.sendMessage(jid, {
-          text: "Maaf, AI sedang mengalami gangguan. Coba lagi nanti."
+          text: "Maaf, Ian sedang mengalami gangguan. Coba lagi nanti."
         });
       }
     }
@@ -124,4 +140,4 @@ if (!OPENAI_API_KEY) {
   throw new Error("OPENAI_API_KEY belum diatur!");
 }
 
-startBot();
+startBot().catch(console.error);
