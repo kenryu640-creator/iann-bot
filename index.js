@@ -12,7 +12,39 @@ const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
 
 const memory = new Map();
 let reconnecting = false;
+let currentQR = "";
 
+const server = createServer((req, res) => {
+  if (req.url === "/qr") {
+    if (!currentQR) {
+      res.end("QR belum tersedia. Tunggu sebentar.");
+      return;
+    }
+
+    res.setHeader("Content-Type", "text/html");
+    res.end(`
+      <html>
+        <body style="text-align:center;background:#111;color:white">
+          <h2>QR WhatsApp Ian</h2>
+          <img src="/qr.png" width="300">
+        </body>
+      </html>
+    `);
+  } else if (req.url === "/qr.png") {
+    if (!currentQR) {
+      res.statusCode = 404;
+      res.end("QR belum tersedia");
+      return;
+    }
+
+    res.setHeader("Content-Type", "image/png");
+    QRCode.toBuffer(currentQR).then(buffer => res.end(buffer));
+  } else {
+    res.end("Ian Bot aktif");
+  }
+});
+
+server.listen(process.env.PORT || 8080, "0.0.0.0");
 async function askAI(jid, message) {
   if (!memory.has(jid)) memory.set(jid, []);
 
