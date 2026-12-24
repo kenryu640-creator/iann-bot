@@ -6,7 +6,8 @@ import makeWASocket, {
 
 import P from "pino";
 import qrcode from "qrcode-terminal";
-
+import QRCode from "qrcode";
+import { createServer } from "node:http";
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
 
 const memory = new Map();
