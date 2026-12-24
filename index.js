@@ -82,7 +82,10 @@ async function startBot() {
     if (connection === "close") {
       const code = lastDisconnect?.error?.output?.statusCode;
 
-      console.log("Koneksi WhatsApp terputus:", code);
+      console.error(
+  "DETAIL ERROR WHATSAPP:",
+  lastDisconnect?.error
+);
 
       if (
         code !== DisconnectReason.loggedOut &&
