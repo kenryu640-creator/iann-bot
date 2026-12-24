@@ -1,0 +1,127 @@
+
+import makeWASocket, {
+  useMultiFileAuthState,
+  DisconnectReason
+} from "@whiskeysockets/baileys";
+
+import P from "pino";
+
+const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
+
+const memory = new Map();
+
+async function askAI(jid, message) {
+  if (!memory.has(jid)) memory.set(jid, []);
+
+  const history = memory.get(jid);
+  history.push({ role: "user", content: message });
+
+  const response = await fetch(
+    "https://api.openai.com/v1/chat/completions",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${OPENAI_API_KEY}`
+      },
+      body: JSON.stringify({
+        model: "gpt-4.1-mini",
+        messages: [
+          {
+            role: "system",
+            content: "Kamu adalah asisten AI WhatsApp yang ramah. Jawab menggunakan bahasa Indonesia."
+          },
+          ...history.slice(-10)
+        ]
+      })
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error(`OpenAI error: ${response.status}`);
+  }
+
+  const data = await response.json();
+  const answer = data.choices[0].message.content;
+
+  history.push({ role: "assistant", content: answer });
+
+  memory.set(jid, history.slice(-10));
+
+  return answer;
+}
+
+async function startBot() {
+  const { state, saveCreds } =
+    await useMultiFileAuthState("auth_info");
+
+  const sock = makeWASocket({
+    auth: state,
+    logger: P({ level: "silent" })
+  });
+
+  sock.ev.on("creds.update", saveCreds);
+
+  sock.ev.on("connection.update", (update) => {
+    const { connection, lastDisconnect, qr } = update;
+
+    if (qr) {
+      console.log("Scan QR WhatsApp:", qr);
+    }
+
+    if (connection === "open") {
+      console.log("WhatsApp AI Bot berhasil aktif!");
+    }
+
+    if (connection === "close") {
+      const code = lastDisconnect?.error?.output?.statusCode;
+
+      if (code !== DisconnectReason.loggedOut) {
+        startBot();
+      } else {
+        console.log("Silakan login ulang.");
+      }
+    }
+  });
+
+  sock.ev.on("messages.upsert", async ({ messages }) => {
+    for (const msg of messages) {
+      if (!msg.message || msg.key.fromMe) continue;
+
+      const jid = msg.key.remoteJid;
+
+      if (jid.endsWith("@g.us")) continue;
+      if (jid === "status@broadcast") continue;
+
+      const text =
+        msg.message.conversation ||
+        msg.message.extendedTextMessage?.text;
+
+      if (!text) continue;
+
+      try {
+        await sock.sendPresenceUpdate("composing", jid);
+
+        const answer = await askAI(jid, text);
+
+        await sock.sendMessage(jid, {
+          text: answer
+        });
+
+        await sock.sendPresenceUpdate("paused", jid);
+      } catch (error) {
+        console.error(error);
+
+        await sock.sendMessage(jid, {
+          text: "Maaf, AI sedang mengalami gangguan. Coba lagi nanti."
+        });
+      }
+    }
+  });
+}
+
+if (!OPENAI_API_KEY) {
+  throw new Error("OPENAI_API_KEY belum diatur!");
+}
+
+startBot();
