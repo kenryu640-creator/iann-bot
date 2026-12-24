@@ -5,17 +5,23 @@ import makeWASocket, {
 } from "@whiskeysockets/baileys";
 
 import P from "pino";
-import qrcode from "qrcode-terminal";
 import QRCode from "qrcode";
 import { createServer } from "node:http";
-const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
 
+const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
 const memory = new Map();
+
 let reconnecting = false;
 let currentQR = "";
 
-const server = createServer((req, res) => {
+const server = createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
+
+  if (url.pathname === "/") {
+    res.end("Ian Bot aktif");
+    return;
+  }
+
   const token = process.env.QR_PAGE_TOKEN;
 
   if (!token || url.searchParams.get("token") !== token) {
@@ -30,55 +36,23 @@ const server = createServer((req, res) => {
       return;
     }
 
-    res.setHeader("Content-Type", "text/html");
-    res.end(`
-      <html>
-        <body style="text-align:center;background:#111;color:white">
-          <h2>QR WhatsApp Ian</h2>
-          <img src="/qr.png?token=${encodeURIComponent(token)}" width="300">
-        </body>
-      </html>
-    `);
-  } else if (url.pathname === "/qr.png") {
-    if (!currentQR) {
-      res.statusCode = 404;
-      res.end("QR belum tersedia");
-      return;
+    try {
+      const buffer = await QRCode.toBuffer(currentQR);
+      res.setHeader("Content-Type", "image/png");
+      res.end(buffer);
+    } catch (error) {
+      res.statusCode = 500;
+      res.end("Gagal membuat QR");
     }
-
-    res.setHeader("Content-Type", "image/png");
-    QRCode.toBuffer(currentQR).then(buffer => res.end(buffer));
-  } else {
-    res.end("Ian Bot aktif");
+    return;
   }
+
+  res.statusCode = 404;
+  res.end("Tidak ditemukan");
 });
 
 server.listen(process.env.PORT || 8080, "0.0.0.0");
 
-    res.setHeader("Content-Type", "text/html");
-    res.end(`
-      <html>
-        <body style="text-align:center;background:#111;color:white">
-          <h2>QR WhatsApp Ian</h2>
-          <img src="/qr.png" width="300">
-        </body>
-      </html>
-    `);
-  } else if (req.url === "/qr.png") {
-    if (!currentQR) {
-      res.statusCode = 404;
-      res.end("QR belum tersedia");
-      return;
-    }
-
-    res.setHeader("Content-Type", "image/png");
-    QRCode.toBuffer(currentQR).then(buffer => res.end(buffer));
-  } else {
-    res.end("Ian Bot aktif");
-  }
-});
-
-server.listen(process.env.PORT || 8080, "0.0.0.0");
 async function askAI(jid, message) {
   if (!memory.has(jid)) memory.set(jid, []);
 
@@ -133,27 +107,26 @@ async function startBot() {
   sock.ev.on("connection.update", async (update) => {
     const { connection, lastDisconnect, qr } = update;
 
-  if (qr) {
-  currentQR = qr;
-  console.log("QR WhatsApp Ian tersedia.");
-}
-  
+    if (qr) {
+      currentQR = qr;
+      console.log("QR WhatsApp Ian tersedia.");
+    }
 
     if (connection === "connecting") {
       console.log("Ian sedang menghubungkan WhatsApp...");
     }
 
     if (connection === "open") {
+      currentQR = "";
       console.log("Ian berhasil terhubung ke WhatsApp!");
     }
 
     if (connection === "close") {
+      currentQR = "";
+
       const code = lastDisconnect?.error?.output?.statusCode;
 
-      console.error(
-  "DETAIL ERROR WHATSAPP:",
-  lastDisconnect?.error
-);
+      console.error("DETAIL ERROR WHATSAPP:", lastDisconnect?.error);
 
       if (
         code !== DisconnectReason.loggedOut &&
