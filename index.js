@@ -6,7 +6,7 @@ import makeWASocket, {
 
 import P from "pino";
 
-const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 const WHATSAPP_NUMBER = process.env.WHATSAPP_NUMBER;
 
 const memory = new Map();
@@ -16,35 +16,42 @@ async function askAI(jid, message) {
   if (!memory.has(jid)) memory.set(jid, []);
 
   const history = memory.get(jid);
-  history.push({ role: "user", content: message });
+  history.push({ role: "user", parts: [{ text: message }] });
 
   const response = await fetch(
-    "https://api.openai.com/v1/chat/completions",
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
     {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${OPENAI_API_KEY}`
+        "x-goog-api-key": GEMINI_API_KEY
       },
       body: JSON.stringify({
-        model: "gpt-4.1-mini",
-        messages: [
-          {
-            role: "system",
-            content: "Kamu adalah Ian, asisten AI WhatsApp yang ramah. Jawab menggunakan bahasa Indonesia."
-          },
-          ...history.slice(-10)
-        ]
+        system_instruction: {
+          parts: [{
+            text: "Kamu adalah Ian, asisten AI WhatsApp yang ramah. Jawab menggunakan bahasa Indonesia."
+          }]
+        },
+        contents: history.slice(-10),
+        generationConfig: {
+          maxOutputTokens: 1000
+        }
       })
     }
   );
 
-  if (!response.ok) throw new Error(`OpenAI error: ${response.status}`);
+  if (!response.ok) {
+    const error = await response.text();
+    throw new Error(`Gemini error ${response.status}: ${error}`);
+  }
 
   const data = await response.json();
-  const answer = data.choices[0].message.content;
+  const answer =
+    data.candidates?.[0]?.content?.parts?.[0]?.text;
 
-  history.push({ role: "assistant", content: answer });
+  if (!answer) throw new Error("Gemini tidak memberikan jawaban.");
+
+  history.push({ role: "model", parts: [{ text: answer }] });
   memory.set(jid, history.slice(-10));
 
   return answer;
@@ -68,10 +75,7 @@ async function startBot() {
 
     setTimeout(async () => {
       try {
-        const code = await sock.requestPairingCode(
-          WHATSAPP_NUMBER
-        );
-
+        const code = await sock.requestPairingCode(WHATSAPP_NUMBER);
         console.log("KODE PAIRING WHATSAPP IAN:");
         console.log(code);
       } catch (error) {
@@ -96,7 +100,6 @@ async function startBot() {
 
       if (code !== DisconnectReason.loggedOut) {
         reconnecting = true;
-
         setTimeout(async () => {
           reconnecting = false;
           await startBot();
@@ -136,8 +139,8 @@ async function startBot() {
   });
 }
 
-if (!OPENAI_API_KEY) {
-  throw new Error("OPENAI_API_KEY belum diatur!");
+if (!GEMINI_API_KEY) {
+  throw new Error("GEMINI_API_KEY belum diatur!");
 }
 
 startBot().catch(console.error);
