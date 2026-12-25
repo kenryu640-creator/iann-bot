@@ -66,7 +66,10 @@ async function startBot() {
 
     if (qr) {
       console.log("QR WhatsApp Ian:");
-      qrcode.generate(qr, { small: true });
+      qrcode.generate(qr, {
+  small: true,
+  errorCorrectionLevel: "L"
+});
     }
 
     if (connection === "connecting") {
