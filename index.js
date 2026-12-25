@@ -2,7 +2,7 @@ import makeWASocket, {
   useMultiFileAuthState,
   DisconnectReason,
   downloadMediaMessage
-} from '@whiskeysockets/baileys';
+} from 'baileys';
 import pino from 'pino';
 import sharp from 'sharp';
 import ffmpeg from 'fluent-ffmpeg';
