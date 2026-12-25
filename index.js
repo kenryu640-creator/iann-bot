@@ -29,32 +29,54 @@ async function askAI(jid, message) {
       body: JSON.stringify({
         system_instruction: {
           parts: [{
-            text: "Kamu adalah Ian, asisten AI WhatsApp yang ramah. Jawab menggunakan bahasa Indonesia."
+            text: "Kamu adalah Ian, asisten AI WhatsApp yang ramah. Jawab dalam bahasa Indonesia."
           }]
         },
         contents: history.slice(-10),
-        generationConfig: {
-          maxOutputTokens: 1000
-        }
+        generationConfig: { maxOutputTokens: 1000 }
       })
     }
   );
 
-  if (!response.ok) {
-    const error = await response.text();
-    throw new Error(`Gemini error ${response.status}: ${error}`);
-  }
+  if (!response.ok) throw new Error(await response.text());
 
   const data = await response.json();
-  const answer =
-    data.candidates?.[0]?.content?.parts?.[0]?.text;
+  const answer = data.candidates?.[0]?.content?.parts?.[0]?.text;
 
-  if (!answer) throw new Error("Gemini tidak memberikan jawaban.");
+  if (!answer) throw new Error("Jawaban AI kosong.");
 
   history.push({ role: "model", parts: [{ text: answer }] });
   memory.set(jid, history.slice(-10));
 
   return answer;
+}
+
+function getMenu() {
+  return `╭━━━ 🤖 IAN BOT ━━━╮
+┃
+┃ ✨ AI ASSISTANT
+┃ .ai [pertanyaan]
+┃
+┃ 📌 INFORMASI
+┃ .menu
+┃ .profile
+┃ .time
+┃ .random
+┃
+┃ 🎮 MINI GAMES
+┃ Segera hadir
+┃
+┃ 👑 GROUP CONTROL
+┃ Segera hadir
+┃
+┃ 🎭 MAFIA GAME
+┃ Segera hadir
+┃
+┃ 🎨 STICKER MAKER
+┃ Segera hadir
+┃
+╰━━━━━━━━━━━━━━━━╯
+IAN AI BOT • ONLINE`;
 }
 
 async function startBot() {
@@ -68,29 +90,18 @@ async function startBot() {
 
   sock.ev.on("creds.update", saveCreds);
 
-  if (!state.creds.registered) {
-    if (!WHATSAPP_NUMBER) {
-      throw new Error("WHATSAPP_NUMBER belum diatur!");
-    }
-
+  if (!state.creds.registered && WHATSAPP_NUMBER) {
     setTimeout(async () => {
       try {
         const code = await sock.requestPairingCode(WHATSAPP_NUMBER);
-        console.log("KODE PAIRING WHATSAPP IAN:");
-        console.log(code);
+        console.log("PAIRING CODE:", code);
       } catch (error) {
-        console.error("Gagal membuat pairing code:", error);
+        console.error(error);
       }
     }, 3000);
   }
 
-  sock.ev.on("connection.update", (update) => {
-    const { connection, lastDisconnect } = update;
-
-    if (connection === "connecting") {
-      console.log("Ian sedang menghubungkan WhatsApp...");
-    }
-
+  sock.ev.on("connection.update", ({ connection, lastDisconnect }) => {
     if (connection === "open") {
       console.log("Ian berhasil terhubung!");
     }
@@ -100,12 +111,10 @@ async function startBot() {
 
       if (code !== DisconnectReason.loggedOut) {
         reconnecting = true;
-        setTimeout(async () => {
+        setTimeout(() => {
           reconnecting = false;
-          await startBot();
+          startBot().catch(console.error);
         }, 5000);
-      } else {
-        console.log("Login ulang diperlukan.");
       }
     }
   });
@@ -115,22 +124,79 @@ async function startBot() {
       if (!msg.message || msg.key.fromMe) continue;
 
       const jid = msg.key.remoteJid;
-
       if (jid.endsWith("@g.us") || jid === "status@broadcast") continue;
 
-      const text =
+      const text = (
         msg.message.conversation ||
-        msg.message.extendedTextMessage?.text;
+        msg.message.extendedTextMessage?.text ||
+        ""
+      ).trim();
 
       if (!text) continue;
 
       try {
-        await sock.sendPresenceUpdate("composing", jid);
-        const answer = await askAI(jid, text);
+        if (text.toLowerCase() === ".menu") {
+          await sock.sendMessage(jid, { text: getMenu() });
+          continue;
+        }
+
+        if (text.toLowerCase() === ".profile") {
+          await sock.sendMessage(jid, {
+            text: `╭━━━ 🤖 PROFILE ━━━╮
+┃
+┃ Nama: Ian
+┃ Tipe: AI WhatsApp Bot
+┃ AI: Google Gemini
+┃ Bahasa: Indonesia
+┃ Status: Aktif
+┃
+╰━━━━━━━━━━━━━━━━╯`
+          });
+          continue;
+        }
+
+        if (text.toLowerCase() === ".time") {
+          const time = new Date().toLocaleString("id-ID", {
+            timeZone: "Asia/Jakarta",
+            dateStyle: "full",
+            timeStyle: "medium"
+          });
+
+          await sock.sendMessage(jid, {
+            text: `🕒 Waktu sekarang:\n${time}`
+          });
+          continue;
+        }
+
+        if (text.toLowerCase() === ".random") {
+          const messages = [
+            "Tetap semangat! ✨",
+            "Jangan lupa istirahat.",
+            "Hari yang baik dimulai dengan pikiran positif.",
+            "Terus belajar dan berkembang!",
+            "Kamu pasti bisa!"
+          ];
+
+          const random = messages[
+            Math.floor(Math.random() * messages.length)
+          ];
+
+          await sock.sendMessage(jid, { text: random });
+          continue;
+        }
+
+        const question = text.startsWith(".ai ")
+          ? text.slice(4).trim()
+          : text;
+
+        if (!question) continue;
+
+        const answer = await askAI(jid, question);
         await sock.sendMessage(jid, { text: answer });
-        await sock.sendPresenceUpdate("paused", jid);
+
       } catch (error) {
         console.error("Kesalahan:", error);
+
         await sock.sendMessage(jid, {
           text: "Maaf, Ian sedang mengalami gangguan. Coba lagi nanti."
         });
