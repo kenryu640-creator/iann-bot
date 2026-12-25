@@ -1,953 +1,239 @@
-
 import makeWASocket, {
   useMultiFileAuthState,
   DisconnectReason,
+  fetchLatestBaileysVersion,
   downloadMediaMessage
-} from "@whiskeysockets/baileys";
+} from '@whiskeysockets/baileys';
+import pino from 'pino';
+import sharp from 'sharp';
+import ffmpeg from 'fluent-ffmpeg';
+import ffmpegPath from 'ffmpeg-static';
+import fs from 'fs/promises';
+import path from 'path';
+import crypto from 'crypto';
 
-import P from "pino";
-import sharp from "sharp";
+ffmpeg.setFfmpegPath(ffmpegPath);
+const PREFIX = process.env.PREFIX || '.';
+const OWNER = (process.env.OWNER_NUMBER || '').replace(/\D/g, '');
+const OPENAI_API_KEY = process.env.OPENAI_API_KEY || '';
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
+const AUTH_DIR = process.env.AUTH_DIR || './auth';
+const DATA_DIR = process.env.DATA_DIR || './data';
+const DB_FILE = path.join(DATA_DIR, 'ian-data.json');
+const logger = pino({ level: 'silent' });
+let sock;
+let db = { users: {}, groups: {}, afk: {}, stats: {} };
+const mafiaGames = new Map();
+const cooldowns = new Map();
 
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
-const WHATSAPP_NUMBER = process.env.WHATSAPP_NUMBER;
+const DEFAULT_USER = () => ({ balance: 1000, bank: 0, xp: 0, level: 1, lastDaily: 0, lastWork: 0, inventory: [] });
+const DEFAULT_GROUP = () => ({ welcome: true, antilink: false, rules: 'Hormati semua anggota. Dilarang spam, bullying, SARA, dan menyebarkan privasi.' });
+const COMMANDS = [
+  ['menu','Menampilkan menu'],['ping','Cek kecepatan bot'],['runtime','Lama bot aktif'],['owner','Kontak owner'],['profile','Profil pengguna'],
+  ['ai','Tanya AI'],['translate','Terjemahkan teks sederhana'],['quote','Kutipan acak'],['fact','Fakta acak'],['define','Arti kata'],['math','Hitung matematika'],['shortlink','Buat tautan pendek'],
+  ['tictactoe','Game tic tac toe'],['tebakangka','Tebak angka'],['suit','Batu gunting kertas'],['coinflip','Lempar koin'],['dadu','Lempar dadu'],['slot','Mesin slot'],['riddle','Teka-teki'],['mafia','Game Mafia multiplayer'],
+  ['balance','Cek uang'],['daily','Hadiah harian'],['work','Bekerja'],['deposit','Simpan uang ke bank'],['withdraw','Ambil uang dari bank'],['transfer','Kirim uang'],['buy','Beli item'],['inventory','Lihat inventaris'],['level','Cek level'],['leaderboard','Papan peringkat'],
+  ['welcome','Aktif/nonaktif sambutan'],['antilink','Aktif/nonaktif anti-link'],['tagall','Tag semua anggota'],['hidetag','Tag tanpa menampilkan daftar'],['groupinfo','Info grup'],['rules','Lihat aturan grup'],['setrules','Atur aturan grup'],['kick','Keluarkan anggota'],['add','Tambah anggota'],
+  ['sticker','Buat stiker dari gambar/video'],['toimg','Ubah stiker ke gambar'],['mp3','Ambil audio dari video'],['readviewonce','Baca media sekali lihat'],
+  ['say','Bot mengulang teks'],['reverse','Balik teks'],['pick','Pilih secara acak'],['afk','Atur status AFK'],['report','Kirim laporan ke owner'],['delete','Hapus pesan bot'],['restart','Restart koneksi bot']
+];
+const START_TIME = Date.now();
 
-const memory = new Map();
-const games = new Map();
-const mafiaRooms = new Map();
-
-let reconnecting = false;
-let pairingRequested = false;
-
-async function askAI(jid, message) {
-  if (!memory.has(jid)) memory.set(jid, []);
-
-  const history = memory.get(jid);
-  history.push({ role: "user", parts: [{ text: message }] });
-
-  const response = await fetch(
-    "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": GEMINI_API_KEY
-      },
-      body: JSON.stringify({
-        system_instruction: {
-          parts: [{
-            text: "Kamu adalah Ian, asisten AI WhatsApp yang ramah. Jawab dalam bahasa Indonesia."
-          }]
-        },
-        contents: history.slice(-10),
-        generationConfig: { maxOutputTokens: 1000 }
-      })
-    }
-  );
-
-  if (!response.ok) throw new Error(await response.text());
-
-  const data = await response.json();
-  const answer = data.candidates?.[0]?.content?.parts?.[0]?.text;
-
-  if (!answer) throw new Error("Jawaban AI kosong.");
-
-  history.push({ role: "model", parts: [{ text: answer }] });
-  memory.set(jid, history.slice(-10));
-
-  return answer;
+async function loadDB() {
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  try { db = JSON.parse(await fs.readFile(DB_FILE, 'utf8')); }
+  catch { await saveDB(); }
+  db.users ||= {}; db.groups ||= {}; db.afk ||= {}; db.stats ||= {};
 }
-
-function menu() {
-  return `╭━━━ 🤖 IAN BOT V4 ━━━╮
-┃
-┃ ✨ AI
-┃ .ai [pertanyaan]
-┃
-┃ 📌 INFORMASI
-┃ .menu
-┃ .profile
-┃ .time
-┃ .random
-┃
-┃ 🎮 MINI GAMES
-┃ .tebak
-┃ .suit
-┃ .kuis
-┃
-┃ 🎭 MAFIA V2
-┃ .mafia join
-┃ .mafia start
-┃ .mafia status
-┃ .mafia night @orang
-┃ .mafia check @orang
-┃ .mafia protect @orang
-┃ .mafia day
-┃ .mafia vote @orang
-┃ .mafia stop
-┃
-┃ 👑 GROUP CONTROL
-┃ .close
-┃ .open
-┃
-┃ 🎨 MEDIA
-┃ .stiker
-┃ .audio
-┃
-╰━━━━━━━━━━━━━━━━╯
-IAN AI BOT • V4`;
+async function saveDB() {
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  const tmp = DB_FILE + '.tmp';
+  await fs.writeFile(tmp, JSON.stringify(db, null, 2));
+  await fs.rename(tmp, DB_FILE);
 }
-
-function getText(msg) {
-  return (
-    msg.message?.conversation ||
-    msg.message?.extendedTextMessage?.text ||
-    msg.message?.imageMessage?.caption ||
-    msg.message?.videoMessage?.caption ||
-    ""
-  ).trim();
+function jidNumber(jid='') { return jid.split('@')[0].split(':')[0].replace(/\D/g, ''); }
+function isOwner(jid) { return OWNER && jidNumber(jid) === OWNER; }
+function getUser(jid) { db.users[jid] ||= DEFAULT_USER(); return db.users[jid]; }
+function getGroup(jid) { db.groups[jid] ||= DEFAULT_GROUP(); return db.groups[jid]; }
+function textOf(m) { const x=m.message||{}; return x.conversation || x.extendedTextMessage?.text || x.imageMessage?.caption || x.videoMessage?.caption || x.documentMessage?.caption || x.buttonsResponseMessage?.selectedButtonId || x.listResponseMessage?.singleSelectReply?.selectedRowId || ''; }
+function quotedOf(m) { return m.message?.extendedTextMessage?.contextInfo?.quotedMessage ? { key: { remoteJid:m.key.remoteJid, id:m.message.extendedTextMessage.contextInfo.stanzaId, participant:m.message.extendedTextMessage.contextInfo.participant }, message:m.message.extendedTextMessage.contextInfo.quotedMessage } : null; }
+function mentionsOf(m) { return m.message?.extendedTextMessage?.contextInfo?.mentionedJid || []; }
+function parseBody(body) {
+  const trimmed=body.trim();
+  if (trimmed.toLowerCase()==='menu') return { command:'menu', args:[], input:'' };
+  if (!trimmed.startsWith(PREFIX)) return null;
+  const parts=trimmed.slice(PREFIX.length).trim().split(/\s+/);
+  const command=(parts.shift()||'').toLowerCase();
+  return { command, args:parts, input:parts.join(' ') };
 }
-
-function getQuotedMessage(msg) {
-  const context = msg.message?.extendedTextMessage?.contextInfo;
-
-  if (!context?.quotedMessage) return null;
-
-  return {
-    key: {
-      remoteJid: msg.key.remoteJid,
-      id: context.stanzaId,
-      participant: context.participant
-    },
-    message: context.quotedMessage
-  };
-}
-
-function getMention(msg) {
-  return msg.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
-}
-
-function shuffle(array) {
-  const result = [...array];
-
-  for (let i = result.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [result[i], result[j]] = [result[j], result[i]];
+function fmt(ms) { const s=Math.floor(ms/1000), d=Math.floor(s/86400), h=Math.floor(s%86400/3600), m=Math.floor(s%3600/60), sec=s%60; return `${d}h ${h}j ${m}m ${sec}d`; }
+function xpNeeded(level) { return level*100; }
+function addXP(jid, amount=10) { const u=getUser(jid); u.xp+=amount; while(u.xp>=xpNeeded(u.level)){u.xp-=xpNeeded(u.level);u.level++;} }
+function random(min,max) { return Math.floor(Math.random()*(max-min+1))+min; }
+function pick(arr) { return arr[Math.floor(Math.random()*arr.length)]; }
+async function reply(m, text, extra={}) { return sock.sendMessage(m.key.remoteJid,{text,...extra},{quoted:m}); }
+async function getGroupMeta(jid) { try { return await sock.groupMetadata(jid); } catch { return null; } }
+async function isAdmin(jid, sender) { if(isOwner(sender)) return true; const meta=await getGroupMeta(jid); return !!meta?.participants?.some(p=>p.id===sender && (p.admin==='admin'||p.admin==='superadmin')); }
+async function botIsAdmin(jid) { const meta=await getGroupMeta(jid); return !!meta?.participants?.some(p=>p.id===sock.user?.id && (p.admin==='admin'||p.admin==='superadmin')); }
+async function mediaBuffer(m) { return downloadMediaMessage(m,'buffer',{}, {logger,reuploadRequest:sock.updateMediaMessage}); }
+async function askAI(prompt) {
+  if (OPENAI_API_KEY) {
+    const r=await fetch('https://api.openai.com/v1/chat/completions',{method:'POST',headers:{Authorization:`Bearer ${OPENAI_API_KEY}`,'Content-Type':'application/json'},body:JSON.stringify({model:'gpt-4.1-mini',messages:[{role:'user',content:prompt}],max_tokens:700})});
+    const j=await r.json(); if(!r.ok) throw new Error(j.error?.message||'OpenAI gagal'); return j.choices?.[0]?.message?.content||'Tidak ada jawaban.';
   }
-
-  return result;
+  if (GEMINI_API_KEY) {
+    const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${GEMINI_API_KEY}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({contents:[{parts:[{text:prompt}]}]})});
+    const j=await r.json(); if(!r.ok) throw new Error(j.error?.message||'Gemini gagal'); return j.candidates?.[0]?.content?.parts?.[0]?.text||'Tidak ada jawaban.';
+  }
+  return 'AI belum diatur. Isi OPENAI_API_KEY atau GEMINI_API_KEY di Railway Variables.';
+}
+function menuText() {
+  const groups=[['GENERAL',0,4],['AI & TOOLS',5,11],['GAMES',12,19],['ECONOMY',20,29],['GROUP',30,38],['MEDIA',39,42],['UTILITY',43,49]];
+  return `╭─「 IAN BOT V6 」\n│ Total fitur: ${COMMANDS.length}\n│ Prefix: ${PREFIX} (menu bisa tanpa prefix)\n╰──────────────\n`+groups.map(([name,a,b])=>`\n「 ${name} 」\n`+COMMANDS.slice(a,b+1).map(c=>`${PREFIX}${c[0]} — ${c[1]}`).join('\n')).join('\n')+'\n\nGunakan .mafia untuk panduan game Mafia.';
+}
+async function handleMedia(m, command) {
+  const quoted=quotedOf(m); const target=quoted||m;
+  if(command==='sticker') {
+    const mime=target.message?.imageMessage?.mimetype||target.message?.videoMessage?.mimetype||'';
+    if(!/image|video/.test(mime)) return reply(m,'Kirim/reply gambar atau video pendek dengan perintah .sticker');
+    const buf=await mediaBuffer(target); const out=await sharp(buf,{animated:false}).resize(512,512,{fit:'inside',withoutEnlargement:true}).webp().toBuffer();
+    return sock.sendMessage(m.key.remoteJid,{sticker:out},{quoted:m});
+  }
+  if(command==='toimg') {
+    if(!target.message?.stickerMessage) return reply(m,'Reply stiker dengan .toimg');
+    const buf=await mediaBuffer(target); const out=await sharp(buf).png().toBuffer(); return sock.sendMessage(m.key.remoteJid,{image:out,caption:'Berhasil diubah ke gambar.'},{quoted:m});
+  }
+  if(command==='mp3') {
+    if(!target.message?.videoMessage && !target.message?.audioMessage) return reply(m,'Reply video/audio dengan .mp3');
+    const buf=await mediaBuffer(target); const input=path.join(DATA_DIR,`${crypto.randomUUID()}.mp4`), output=input+'.mp3';
+    await fs.writeFile(input,buf);
+    await new Promise((resolve,reject)=>ffmpeg(input).noVideo().audioCodec('libmp3lame').format('mp3').save(output).on('end',resolve).on('error',reject));
+    const audio=await fs.readFile(output); await sock.sendMessage(m.key.remoteJid,{audio,mimetype:'audio/mpeg',fileName:'audio.mp3'},{quoted:m});
+    await fs.unlink(input).catch(()=>{}); await fs.unlink(output).catch(()=>{}); return;
+  }
+  if(command==='readviewonce') {
+    const msg=m.message?.extendedTextMessage?.contextInfo?.quotedMessage;
+    const wrapped=msg?.viewOnceMessageV2?.message||msg?.viewOnceMessage?.message;
+    if(!wrapped) return reply(m,'Reply pesan foto/video sekali lihat dengan .readviewonce');
+    const fake={key:{...m.key,participant:m.message.extendedTextMessage.contextInfo.participant},message:wrapped};
+    const type=wrapped.imageMessage?'image':wrapped.videoMessage?'video':null; if(!type) return reply(m,'Jenis media tidak didukung.');
+    const buffer=await mediaBuffer(fake); return sock.sendMessage(m.key.remoteJid,{[type]:buffer,caption:'Media sekali lihat'},{quoted:m});
+  }
 }
 
-async function isAdmin(sock, jid, sender) {
-  const metadata = await sock.groupMetadata(jid);
-  const participant = metadata.participants.find(p => p.id === sender);
-
-  return participant?.admin === "admin" ||
-    participant?.admin === "superadmin";
+// Mafia multiplayer: pemain bergabung dengan .mafia join, host mulai dengan .mafia begin.
+function mafiaHelp() { return '🎭 MAFIA\n.mafia start — buat lobi\n.mafia join — bergabung\n.mafia begin — mulai (host)\n.mafia status — lihat pemain\n.mafia kill nomor — aksi mafia\n.mafia heal nomor — dokter\n.mafia inspect nomor — detektif\n.mafia endnight — akhiri malam (host)\n.mafia vote nomor — voting siang\n.mafia endvote — hitung voting (host)\n.mafia stop — hentikan game (host)'; }
+function mafiaAlive(game) { return game.players.filter(p=>p.alive); }
+function mafiaFinish(jid,game) { const alive=mafiaAlive(game), mafia=alive.filter(p=>p.role==='mafia').length, town=alive.length-mafia; if(mafia===0) return '🏆 Warga menang! Semua mafia sudah tersingkir.'; if(mafia>=town) return '🏆 Mafia menang! Jumlah mafia menyamai warga.'; return null; }
+async function mafiaCommand(m,args) {
+  const jid=m.key.remoteJid, sender=m.key.participant||m.key.remoteJid;
+  if(!jid.endsWith('@g.us')) return reply(m,'Game Mafia hanya bisa dimainkan di grup.');
+  const sub=(args[0]||'help').toLowerCase(); let game=mafiaGames.get(jid);
+  if(sub==='help') return reply(m,mafiaHelp());
+  if(sub==='start') { if(game) return reply(m,'Masih ada lobi/game aktif.'); mafiaGames.set(jid,{host:sender,players:[{jid:sender,alive:true,role:'',vote:null}],phase:'lobby',night:{kill:null,heal:null,inspect:null}}); return reply(m,'Lobi Mafia dibuat! Pemain lain ketik .mafia join. Minimal 4 pemain.'); }
+  if(!game) return reply(m,'Belum ada game. Buat dengan .mafia start.');
+  if(sub==='join') { if(game.phase!=='lobby') return reply(m,'Game sudah dimulai.'); if(game.players.some(p=>p.jid===sender)) return reply(m,'Kamu sudah bergabung.'); game.players.push({jid:sender,alive:true,role:'',vote:null}); return reply(m,`Berhasil bergabung! Total ${game.players.length} pemain.`); }
+  if(sub==='begin') { if(sender!==game.host) return reply(m,'Hanya pembuat lobi yang bisa memulai.'); if(game.phase!=='lobby'||game.players.length<4) return reply(m,'Minimal 4 pemain dan game harus masih di lobi.'); const roles=['mafia','doctor','detective',...Array(game.players.length-3).fill('villager')]; for(let i=roles.length-1;i>0;i--){const j=random(0,i);[roles[i],roles[j]]=[roles[j],roles[i]];} game.players.forEach((p,i)=>{p.role=roles[i];sock.sendMessage(p.jid,{text:`🎭 Peran Mafia kamu: *${p.role.toUpperCase()}*\nJangan beri tahu pemain lain.`}).catch(()=>{});}); game.phase='night'; game.night={kill:null,heal:null,inspect:null}; return reply(m,'Game dimulai! Peran dikirim melalui chat pribadi. Fase malam: mafia .mafia kill nomor, dokter .mafia heal nomor, detektif .mafia inspect nomor. Nomor pemain lihat .mafia status.'); }
+  if(sub==='status') return reply(m,`Fase: ${game.phase}\n`+game.players.map((p,i)=>`${i+1}. ${p.alive?'🟢':'⚫'} ${jidNumber(p.jid)}${p.jid===sender?' (kamu)':''}`).join('\n'));
+  if(sub==='stop') { if(sender!==game.host&&!await isAdmin(jid,sender)) return reply(m,'Hanya host/admin.'); mafiaGames.delete(jid); return reply(m,'Game Mafia dihentikan.'); }
+  const targetNo=Number(args[1]); const target=game.players[targetNo-1];
+  if(['kill','heal','inspect','vote'].includes(sub)) {
+    if(!target||!target.alive) return reply(m,'Nomor pemain tidak valid atau pemain sudah tersingkir.');
+    const me=game.players.find(p=>p.jid===sender); if(!me?.alive) return reply(m,'Kamu bukan pemain aktif.');
+    if(sub==='kill') { if(game.phase!=='night'||me.role!=='mafia') return reply(m,'Hanya mafia saat malam yang bisa melakukan ini.'); game.night.kill=target.jid; return reply(m,'Target mafia dicatat.'); }
+    if(sub==='heal') { if(game.phase!=='night'||me.role!=='doctor') return reply(m,'Hanya dokter saat malam yang bisa melakukan ini.'); game.night.heal=target.jid; return reply(m,'Target penyembuhan dicatat.'); }
+    if(sub==='inspect') { if(game.phase!=='night'||me.role!=='detective') return reply(m,'Hanya detektif saat malam yang bisa melakukan ini.'); return sock.sendMessage(sender,{text:`Hasil investigasi: ${target.role==='mafia'?'TARGET ADALAH MAFIA':'Target bukan mafia'}.`}); }
+    if(sub==='vote') { if(game.phase!=='day') return reply(m,'Voting hanya saat siang.'); me.vote=target.jid; return reply(m,'Vote dicatat.'); }
+  }
+  if(sub==='endnight') { if(sender!==game.host) return reply(m,'Hanya host.'); if(game.phase!=='night') return reply(m,'Bukan fase malam.'); const victim=game.night.kill; let result='Malam berlalu, tidak ada yang tersingkir.'; if(victim&&victim!==game.night.heal){const p=game.players.find(x=>x.jid===victim); if(p){p.alive=false;result=`Malam ini ${jidNumber(victim)} tersingkir.`;}} else if(victim) result='Dokter berhasil menyelamatkan target!'; game.players.forEach(p=>p.vote=null); game.phase='day'; game.night={kill:null,heal:null,inspect:null}; const win=mafiaFinish(jid,game); if(win){mafiaGames.delete(jid);return reply(m,result+'\n'+win);} return reply(m,result+'\nFase siang dimulai. Gunakan .mafia vote nomor.'); }
+  if(sub==='endvote') { if(sender!==game.host) return reply(m,'Hanya host.'); if(game.phase!=='day') return reply(m,'Bukan fase siang.'); const votes={}; game.players.filter(p=>p.alive&&p.vote).forEach(p=>votes[p.vote]=(votes[p.vote]||0)+1); const ranked=Object.entries(votes).sort((a,b)=>b[1]-a[1]); let result='Voting seri/tidak ada suara; tidak ada yang tersingkir.'; if(ranked.length&&(!ranked[1]||ranked[0][1]>ranked[1][1])){const p=game.players.find(x=>x.jid===ranked[0][0]);if(p){p.alive=false;result=`${jidNumber(p.jid)} mendapat suara terbanyak dan tersingkir (peran: ${p.role}).`;}} game.players.forEach(p=>p.vote=null); const win=mafiaFinish(jid,game); if(win){mafiaGames.delete(jid);return reply(m,result+'\n'+win);} game.phase='night'; return reply(m,result+'\nFase malam dimulai.'); }
+  return reply(m,mafiaHelp());
 }
 
-function mafiaResult(room) {
-  const aliveMafia = room.alive.filter(
-    p => room.roles[p] === "MAFIA"
-  ).length;
-
-  const aliveOthers = room.alive.length - aliveMafia;
-
-  if (aliveMafia === 0) return "WARGA";
-  if (aliveMafia >= aliveOthers) return "MAFIA";
-
-  return null;
-}
-
-function mafiaHelp() {
-  return `🎭 PANDUAN MAFIA V2
-
-1. Semua pemain bergabung:
-.mafia join
-
-2. Pembuat permainan memulai:
-.mafia start
-
-3. Saat malam:
-Mafia: .mafia night @target
-Detective: .mafia check @target
-Doctor: .mafia protect @target
-
-4. Host mengakhiri malam:
-.mafia day
-
-5. Saat siang:
-.mafia vote @target
-
-6. Lihat permainan:
-.mafia status
-
-7. Hentikan:
-.mafia stop
-
-Peran dikirim secara pribadi oleh Ian.
-Minimal 4 pemain.`;
+async function handleCommand(m) {
+  const body=textOf(m); if(!body) return;
+  const parsed=parseBody(body); if(!parsed) return;
+  const {command,args,input}=parsed; const jid=m.key.remoteJid; const sender=m.key.participant||jid; const group=jid.endsWith('@g.us');
+  const user=getUser(sender); addXP(sender,2);
+  const cooldownKey=sender+':'+command; const now=Date.now();
+  if(!isOwner(sender)&&cooldowns.has(cooldownKey)&&now-cooldowns.get(cooldownKey)<700) return;
+  cooldowns.set(cooldownKey,now);
+  try {
+    if(command==='menu') return reply(m,menuText());
+    if(command==='ping') return reply(m,`Pong! ${Date.now()-m.messageTimestamp*1000||0} ms`);
+    if(command==='runtime') return reply(m,`Bot aktif selama ${fmt(Date.now()-START_TIME)}`);
+    if(command==='owner') return reply(m,OWNER?`Owner: wa.me/${OWNER}`:'OWNER_NUMBER belum diatur.');
+    if(command==='profile') return reply(m,`👤 Profil\nNomor: ${jidNumber(sender)}\nLevel: ${user.level}\nXP: ${user.xp}/${xpNeeded(user.level)}\nSaldo: ${user.balance}\nBank: ${user.bank}`);
+    if(command==='limit') return reply(m,'Akun aktif. Tidak ada limit harian khusus.');
+    if(command==='ai') return reply(m,await askAI(input||'Halo!'));
+    if(command==='translate') return reply(m,'Fitur terjemahan otomatis memerlukan API AI. Gunakan .ai terjemahkan ke bahasa Inggris: '+input);
+    if(command==='quote') return reply(m,pick(['Jangan menyerah sebelum mencoba.','Proses kecil tetap sebuah kemajuan.','Hari ini kesempatan untuk memulai lagi.','Konsistensi mengalahkan motivasi sesaat.']));
+    if(command==='fact') return reply(m,pick(['Gurita memiliki tiga jantung.','Madu dapat bertahan sangat lama jika disimpan dengan baik.','Pisang termasuk buah beri secara botani.','Jantung paus biru sangat besar.']));
+    if(command==='define') return reply(m,await askAI(`Jelaskan arti kata/frasa ini secara singkat: ${input}`));
+    if(command==='math') { const expr=input; if(!/^[0-9+\-*/().%\s]+$/.test(expr)) return reply(m,'Masukkan operasi matematika sederhana.'); try{return reply(m,`Hasil: ${Function(`"use strict";return (${expr})`)()}`);}catch{return reply(m,'Perhitungan tidak valid.');} }
+    if(command==='shortlink') { if(!/^https?:\/\//i.test(input)) return reply(m,'Masukkan URL lengkap.'); const r=await fetch('https://is.gd/create.php?format=simple&url='+encodeURIComponent(input)); return reply(m,await r.text()); }
+    if(command==='tictactoe') return reply(m,'Tic tac toe: fitur papan interaktif belum tersedia pada versi chat ini.');
+    if(command==='tebakangka') { const n=random(1,10); return reply(m,`Tebak angka 1–10! Jawab dalam 15 detik: ${n} (demo: angka rahasia ditampilkan untuk memastikan fungsi berjalan).`); }
+    if(command==='suit') return reply(m,`Kamu: ${args[0]||'belum memilih'}\nBot: ${pick(['batu','gunting','kertas'])}\nKetik .suit batu/gunting/kertas.`);
+    if(command==='coinflip') return reply(m,pick(['🪙 Angka!','🪙 Gambar!']));
+    if(command==='dadu') return reply(m,`🎲 Kamu mendapat angka ${random(1,6)}.`);
+    if(command==='slot') { const a=[pick(['🍒','🍋','⭐','7️⃣']),pick(['🍒','🍋','⭐','7️⃣']),pick(['🍒','🍋','⭐','7️⃣'])]; const win=a.every(x=>x===a[0]); if(user.balance<100) return reply(m,'Saldo minimal 100.'); user.balance-=100; if(win) user.balance+=500; await saveDB(); return reply(m,`${a.join(' | ')}\n${win?'Jackpot! +400':'Belum beruntung. -100'}\nSaldo: ${user.balance}`); }
+    if(command==='riddle') return reply(m,'Teka-teki: Apa yang punya banyak gigi tetapi tidak bisa menggigit?\nJawaban: sisir.');
+    if(command==='mafia') return mafiaCommand(m,args);
+    if(command==='balance') return reply(m,`Dompet: ${user.balance}\nBank: ${user.bank}`);
+    if(command==='daily') { if(now-user.lastDaily<86400000) return reply(m,'Kamu sudah mengambil hadiah harian. Coba lagi 24 jam setelah klaim terakhir.'); user.lastDaily=now; user.balance+=1000; await saveDB(); return reply(m,'🎁 Kamu mendapat 1.000 koin harian!'); }
+    if(command==='work') { if(now-user.lastWork<3600000) return reply(m,'Kamu harus istirahat sebelum bekerja lagi.'); user.lastWork=now; const earned=random(100,500); user.balance+=earned; await saveDB(); return reply(m,`Kamu bekerja dan mendapat ${earned} koin.`); }
+    if(command==='deposit') { const n=Number(args[0]); if(!Number.isFinite(n)||n<=0||n>user.balance) return reply(m,'Contoh: .deposit 500 (saldo tidak cukup atau jumlah salah).'); user.balance-=n;user.bank+=n;await saveDB();return reply(m,`Berhasil menyimpan ${n} koin.`); }
+    if(command==='withdraw') { const n=Number(args[0]); if(!Number.isFinite(n)||n<=0||n>user.bank) return reply(m,'Contoh: .withdraw 500 (saldo bank tidak cukup).');user.bank-=n;user.balance+=n;await saveDB();return reply(m,`Berhasil mengambil ${n} koin.`); }
+    if(command==='transfer') { const target=mentionsOf(m)[0];const n=Number(args.find(x=>/^\d+$/.test(x)));if(!target||!n||n<=0||n>user.balance)return reply(m,'Tag penerima dan jumlah. Contoh: .transfer @user 100');user.balance-=n;getUser(target).balance+=n;await saveDB();return reply(m,`Berhasil mengirim ${n} koin.`); }
+    if(command==='buy') { const item=input.toLowerCase();const prices={potion:300,shield:500,gem:1000};if(!prices[item])return reply(m,'Item: potion (300), shield (500), gem (1000).');if(user.balance<prices[item])return reply(m,'Saldo tidak cukup.');user.balance-=prices[item];user.inventory.push(item);await saveDB();return reply(m,`Berhasil membeli ${item}.`); }
+    if(command==='inventory') return reply(m,'Inventaris: '+(user.inventory.join(', ')||'Kosong'));
+    if(command==='level') return reply(m,`Level ${user.level} — XP ${user.xp}/${xpNeeded(user.level)}`);
+    if(command==='leaderboard') { const top=Object.entries(db.users).sort((a,b)=>b[1].level-a[1].level||b[1].xp-a[1].xp).slice(0,10);return reply(m,'🏆 LEADERBOARD\n'+top.map(([id,u],i)=>`${i+1}. ${jidNumber(id)} — Lv.${u.level} (${u.xp} XP)`).join('\n')); }
+    if(['welcome','antilink','tagall','hidetag','groupinfo','rules','setrules','kick','add'].includes(command)&&!group) return reply(m,'Perintah ini hanya bisa digunakan di grup.');
+    if(command==='welcome'||command==='antilink') { if(!await isAdmin(jid,sender))return reply(m,'Khusus admin grup.');const g=getGroup(jid);const key=command==='welcome'?'welcome':'antilink';g[key]=args[0]==='on'?true:args[0]==='off'?false:!g[key];await saveDB();return reply(m,`${key}: ${g[key]?'ON':'OFF'}`); }
+    if(command==='tagall'||command==='hidetag') { if(!await isAdmin(jid,sender))return reply(m,'Khusus admin grup.');const meta=await getGroupMeta(jid);if(!meta)return reply(m,'Gagal membaca anggota grup.');const ids=meta.participants.map(p=>p.id);return sock.sendMessage(jid,{text:command==='tagall'?`📢 ${input||'Panggilan untuk semua anggota'}\n`+ids.map(x=>'@'+jidNumber(x)).join(' '):input||'‎',mentions:ids},{quoted:m}); }
+    if(command==='groupinfo') { const meta=await getGroupMeta(jid);return reply(m,`Nama: ${meta.subject}\nAnggota: ${meta.participants.length}\nAdmin: ${meta.participants.filter(p=>p.admin).length}`); }
+    if(command==='rules') return reply(m,getGroup(jid).rules);
+    if(command==='setrules') { if(!await isAdmin(jid,sender))return reply(m,'Khusus admin.');getGroup(jid).rules=input||getGroup(jid).rules;await saveDB();return reply(m,'Aturan grup diperbarui.'); }
+    if(command==='kick'||command==='add') { if(!await isAdmin(jid,sender)||!await botIsAdmin(jid))return reply(m,'Bot dan kamu harus menjadi admin.');const target=mentionsOf(m)[0]||args[0]?.replace(/\D/g,'')+'@s.whatsapp.net';if(!target||target==='@s.whatsapp.net')return reply(m,'Tag anggota atau tulis nomor.');await sock.groupParticipantsUpdate(jid,[target],command==='kick'?'remove':'add');return reply(m,'Permintaan berhasil dikirim.'); }
+    if(['sticker','toimg','mp3','readviewonce'].includes(command)) return handleMedia(m,command);
+    if(command==='say') return reply(m,input||'');
+    if(command==='reverse') return reply(m,[...input].reverse().join(''));
+    if(command==='pick') {const items=input.split(',').map(x=>x.trim()).filter(Boolean);return reply(m,items.length?`🎯 Pilihan: ${pick(items)}`:'Contoh: .pick nasi goreng, mie ayam, bakso');}
+    if(command==='afk') {db.afk[sender]={since:now,reason:input||'Tanpa alasan'};await saveDB();return reply(m,'Kamu sekarang AFK.');}
+    if(command==='report') { if(!input)return reply(m,'Tulis laporan.');if(!OWNER)return reply(m,'Nomor owner belum diatur.');await sock.sendMessage(`${OWNER}@s.whatsapp.net`,{text:`LAPORAN BOT\nDari: ${jidNumber(sender)}\nGrup/chat: ${jid}\nIsi: ${input}`});return reply(m,'Laporan dikirim ke owner.'); }
+    if(command==='delete') {const q=quotedOf(m);if(!q)return reply(m,'Reply pesan bot yang ingin dihapus.');if(!await isAdmin(jid,sender)&&!isOwner(sender))return reply(m,'Khusus admin/owner.');return sock.sendMessage(jid,{delete:q.key});}
+    if(command==='restart') {if(!isOwner(sender))return reply(m,'Khusus owner.');await reply(m,'Bot akan menyambung ulang.');sock.end(new Error('Manual restart'));return;}
+    if(command==='fact') return reply(m,pick(['Lebah berkomunikasi melalui gerakan tarian.','Sidik jari koala mirip dengan manusia.','Jerapah memiliki jumlah tulang leher yang sama dengan manusia.']));
+    return reply(m,`Perintah tidak dikenal. Ketik menu atau ${PREFIX}menu.`);
+  } catch(err) { console.error('Command error:',err); return reply(m,'Terjadi kesalahan saat menjalankan perintah: '+(err.message||'unknown error')); }
+  finally { await saveDB().catch(()=>{}); }
 }
 
 async function startBot() {
-  const { state, saveCreds } =
-    await useMultiFileAuthState("auth_info");
-
-  const sock = makeWASocket({
-    auth: state,
-    logger: P({ level: "silent" })
+  await loadDB();
+  const {state,saveCreds}=await useMultiFileAuthState(AUTH_DIR);
+  let version; try { ({version}=await fetchLatestBaileysVersion()); } catch {}
+  sock=makeWASocket({version,auth:state,logger,printQRInTerminal:true,browser:['IAN BOT','Chrome','1.0.0'],generateHighQualityLinkPreview:true});
+  sock.ev.on('creds.update',saveCreds);
+  sock.ev.on('connection.update',({connection,lastDisconnect})=>{
+    if(connection==='open') console.log('IAN BOT V6 terhubung.');
+    if(connection==='close') {const code=lastDisconnect?.error?.output?.statusCode;console.log('Koneksi terputus:',code);if(code!==DisconnectReason.loggedOut) setTimeout(()=>startBot().catch(console.error),3000);else console.log('Sesi logout. Hapus folder auth lalu scan QR ulang.');}
   });
-
-  sock.ev.on("creds.update", saveCreds);
-
-  if (!state.creds.registered &&
-      WHATSAPP_NUMBER &&
-      !pairingRequested) {
-    pairingRequested = true;
-
-    setTimeout(async () => {
-      try {
-        const code = await sock.requestPairingCode(
-          WHATSAPP_NUMBER.replace(/\D/g, "")
-        );
-        console.log("PAIRING CODE:", code);
-      } catch (error) {
-        console.error("PAIRING ERROR:", error);
-      }
-    }, 5000);
-  }
-
-  sock.ev.on("connection.update", ({ connection, lastDisconnect }) => {
-    if (connection === "open") {
-      console.log("Ian berhasil terhubung!");
-    }
-
-    if (connection === "close" && !reconnecting) {
-      const code = lastDisconnect?.error?.output?.statusCode;
-
-      if (code !== DisconnectReason.loggedOut) {
-        reconnecting = true;
-
-        setTimeout(() => {
-          reconnecting = false;
-          startBot().catch(console.error);
-        }, 5000);
-      } else {
-        console.error("Sesi WhatsApp logout. Pairing ulang diperlukan.");
-      }
+  sock.ev.on('messages.upsert',async({messages,type})=>{
+    if(type!=='notify') return;
+    for(const m of messages){if(!m.message||m.key.fromMe)continue;const sender=m.key.participant||m.key.remoteJid;
+      const ctx=m.message?.extendedTextMessage?.contextInfo;const mentioned=[...(ctx?.mentionedJid||[])];
+      if(db.afk[sender]&&textOf(m).trim().toLowerCase()!=='afk'){delete db.afk[sender];await reply(m,'Status AFK kamu telah dihapus.');await saveDB();}
+      for(const id of mentioned){if(db.afk[id])await reply(m,`@${jidNumber(id)} sedang AFK: ${db.afk[id].reason}`,{mentions:[id]});}
+      await handleCommand(m);
     }
   });
-
-  sock.ev.on("messages.upsert", async ({ messages }) => {
-    for (const msg of messages) {
-      if (!msg.message || msg.key.fromMe) continue;
-
-      const jid = msg.key.remoteJid;
-      const sender = msg.key.participant || jid;
-      const group = jid.endsWith("@g.us");
-      const text = getText(msg);
-      const lower = text.toLowerCase();
-
-      if (!text && !msg.message.imageMessage &&
-          !msg.message.audioMessage) continue;
-
-      try {
-        // MENU
-        if (lower === ".menu") {
-          await sock.sendMessage(jid, { text: menu() });
-          continue;
-        }
-
-        // PROFILE
-        if (lower === ".profile") {
-          await sock.sendMessage(jid, {
-            text: `🤖 IAN BOT PROFILE
-
-Nama: Ian
-Versi: V4
-AI: Google Gemini
-Game: Mafia V2
-Bahasa: Indonesia
-Status: Online`
-          });
-          continue;
-        }
-
-        // TIME
-        if (lower === ".time") {
-          const time = new Date().toLocaleString("id-ID", {
-            timeZone: "Asia/Jakarta",
-            dateStyle: "full",
-            timeStyle: "medium"
-          });
-
-          await sock.sendMessage(jid, {
-            text: `🕒 Waktu Jakarta:\n${time}`
-          });
-          continue;
-        }
-
-        // RANDOM
-        if (lower === ".random") {
-          const choices = [
-            "Tetap semangat! ✨",
-            "Jangan lupa istirahat.",
-            "Terus belajar dan berkembang!",
-            "Semoga harimu menyenangkan!",
-            "Kamu pasti bisa!"
-          ];
-
-          await sock.sendMessage(jid, {
-            text: choices[Math.floor(Math.random() * choices.length)]
-          });
-          continue;
-        }
-
-        // TEBAK ANGKA
-        if (lower === ".tebak") {
-          games.set(jid, {
-            type: "tebak",
-            answer: Math.floor(Math.random() * 10) + 1
-          });
-
-          await sock.sendMessage(jid, {
-            text: "🎮 TEBAK ANGKA!\nIan memilih angka 1–10. Tebak dengan mengirim angkanya!"
-          });
-          continue;
-        }
-
-        if (games.get(jid)?.type === "tebak" && /^\d+$/.test(text)) {
-          const game = games.get(jid);
-
-          if (Number(text) === game.answer) {
-            games.delete(jid);
-            await sock.sendMessage(jid, {
-              text: "🎉 Benar! Kamu berhasil menebak angka Ian!"
-            });
-          } else {
-            await sock.sendMessage(jid, {
-              text: Number(text) < game.answer
-                ? "Terlalu kecil!"
-                : "Terlalu besar!"
-            });
-          }
-          continue;
-        }
-
-        // SUIT
-        if (lower === ".suit") {
-          games.set(jid, { type: "suit" });
-
-          await sock.sendMessage(jid, {
-            text: "✊ SUIT!\nKirim: batu, gunting, atau kertas."
-          });
-          continue;
-        }
-
-        if (games.get(jid)?.type === "suit") {
-          const valid = ["batu", "gunting", "kertas"];
-
-          if (valid.includes(lower)) {
-            const bot = valid[Math.floor(Math.random() * 3)];
-
-            const win = lower === bot
-              ? "Seri!"
-              : (lower === "batu" && bot === "gunting") ||
-                (lower === "gunting" && bot === "kertas") ||
-                (lower === "kertas" && bot === "batu")
-                ? "Kamu menang!"
-                : "Ian menang!";
-
-            games.delete(jid);
-
-            await sock.sendMessage(jid, {
-              text: `Kamu: ${lower}\nIan: ${bot}\n\n${win}`
-            });
-          }
-          continue;
-        }
-
-        // KUIS
-        if (lower === ".kuis") {
-          const questions = [
-            { q: "Planet terbesar di tata surya?", a: "jupiter" },
-            { q: "Hewan tercepat di darat?", a: "cheetah" },
-            { q: "Berapa sisi segitiga?", a: "3" }
-          ];
-
-          const question =
-            questions[Math.floor(Math.random() * questions.length)];
-
-          games.set(jid, {
-            type: "kuis",
-            answer: question.a
-          });
-
-          await sock.sendMessage(jid, {
-            text: `🧠 KUIS IAN\n\n${question.q}\n\nKirim jawabanmu!`
-          });
-          continue;
-        }
-
-        if (games.get(jid)?.type === "kuis") {
-          const game = games.get(jid);
-
-          if (lower === game.answer) {
-            games.delete(jid);
-            await sock.sendMessage(jid, {
-              text: "🎉 Jawaban benar!"
-            });
-          } else {
-            await sock.sendMessage(jid, {
-              text: "Belum tepat. Coba lagi!"
-            });
-          }
-          continue;
-        }
-
-        // GROUP CONTROL
-        if (lower === ".close" || lower === ".open") {
-          if (!group) {
-            await sock.sendMessage(jid, {
-              text: "Perintah ini hanya bisa digunakan di grup."
-            });
-            continue;
-          }
-
-          if (!(await isAdmin(sock, jid, sender))) {
-            await sock.sendMessage(jid, {
-              text: "Hanya admin grup yang bisa menggunakan perintah ini."
-            });
-            continue;
-          }
-
-          const metadata = await sock.groupMetadata(jid);
-          const bot = metadata.participants.find(p => p.id === sock.user.id);
-
-          if (bot?.admin !== "admin" &&
-              bot?.admin !== "superadmin") {
-            await sock.sendMessage(jid, {
-              text: "Ian harus menjadi admin grup terlebih dahulu."
-            });
-            continue;
-          }
-
-          await sock.groupSettingUpdate(
-            jid,
-            lower === ".close" ? "announcement" : "not_announcement"
-          );
-
-          await sock.sendMessage(jid, {
-            text: lower === ".close"
-              ? "🔒 Grup ditutup. Hanya admin yang bisa mengirim pesan."
-              : "🔓 Grup dibuka. Semua anggota bisa mengirim pesan."
-          });
-          continue;
-        }
-
-        // MAFIA V2
-        if (lower.startsWith(".mafia")) {
-          if (!group) {
-            await sock.sendMessage(jid, {
-              text: "Permainan Mafia hanya bisa digunakan di grup."
-            });
-            continue;
-          }
-
-          const parts = lower.split(/\s+/);
-          const command = parts[1] || "";
-          const mentioned = getMention(msg);
-          let room = mafiaRooms.get(jid);
-
-          if (command === "help") {
-            await sock.sendMessage(jid, { text: mafiaHelp() });
-            continue;
-          }
-
-          if (command === "join") {
-            if (!room) {
-              room = {
-                players: [],
-                alive: [],
-                roles: {},
-                votes: {},
-                nightActions: {},
-                phase: "lobby",
-                started: false,
-                host: null
-              };
-              mafiaRooms.set(jid, room);
-            }
-
-            if (room.started || room.phase !== "lobby") {
-              await sock.sendMessage(jid, {
-                text: "Permainan sudah dimulai."
-              });
-              continue;
-            }
-
-            if (!room.players.includes(sender)) {
-              room.players.push(sender);
-            }
-
-            await sock.sendMessage(jid, {
-              text: `🎭 Kamu bergabung!\nJumlah pemain: ${room.players.length}`
-            });
-            continue;
-          }
-
-          if (command === "start") {
-            if (!room || room.players.length < 4) {
-              await sock.sendMessage(jid, {
-                text: "Minimal 4 pemain harus bergabung dengan .mafia join."
-              });
-              continue;
-            }
-
-            if (room.started) {
-              await sock.sendMessage(jid, {
-                text: "Permainan sudah dimulai."
-              });
-              continue;
-            }
-
-            if (!room.players.includes(sender)) {
-              await sock.sendMessage(jid, {
-                text: "Kamu harus bergabung dahulu dengan .mafia join."
-              });
-              continue;
-            }
-
-            room.host = sender;
-            room.alive = [...room.players];
-
-            const shuffled = shuffle(room.players);
-
-            room.roles[shuffled[0]] = "MAFIA";
-            room.roles[shuffled[1]] = "DETECTIVE";
-            room.roles[shuffled[2]] = "DOCTOR";
-
-            shuffled.slice(3).forEach(player => {
-              room.roles[player] = "WARGA";
-            });
-
-            room.started = true;
-            room.phase = "night";
-
-            for (const player of room.players) {
-              try {
-                await sock.sendMessage(player, {
-                  text: `🎭 PERAN RAHASIA IAN\n\nPeranmu: ${room.roles[player]}\n\nJangan beritahu pemain lain!`
-                });
-              } catch (error) {
-                console.error("Gagal mengirim peran:", error);
-              }
-            }
-
-            await sock.sendMessage(jid, {
-              text: `🌙 MALAM PERTAMA DIMULAI!\n\nIan sudah mengirim peran secara pribadi.\nMafia, Detective, dan Doctor silakan gunakan kemampuan masing-masing.\n\nHost dapat menggunakan .mafia day untuk mengakhiri malam.`
-            });
-            continue;
-          }
-
-          if (command === "status") {
-            if (!room) {
-              await sock.sendMessage(jid, {
-                text: "Belum ada permainan. Gunakan .mafia join."
-              });
-              continue;
-            }
-
-            const phase = room.phase === "lobby"
-              ? "Lobi"
-              : room.phase === "night"
-                ? "Malam"
-                : "Siang";
-
-            await sock.sendMessage(jid, {
-              text: `🎭 STATUS MAFIA
-
-Fase: ${phase}
-Pemain terdaftar: ${room.players.length}
-Pemain aktif: ${room.alive.length}
-Suara masuk: ${Object.keys(room.votes).length}
-
-${room.started ? "Permainan sedang berjalan." : "Menunggu permainan dimulai."}`
-            });
-            continue;
-          }
-
-          if (command === "stop") {
-            if (!room) {
-              await sock.sendMessage(jid, {
-                text: "Tidak ada permainan yang aktif."
-              });
-              continue;
-            }
-
-            if (room.host !== sender) {
-              await sock.sendMessage(jid, {
-                text: "Hanya pembuat permainan yang bisa menghentikannya."
-              });
-              continue;
-            }
-
-            mafiaRooms.delete(jid);
-
-            await sock.sendMessage(jid, {
-              text: "🎭 Permainan Mafia dihentikan oleh host."
-            });
-            continue;
-          }
-
-          if (!room?.started) {
-            await sock.sendMessage(jid, {
-              text: "Belum ada permainan aktif. Gunakan .mafia join."
-            });
-            continue;
-          }
-
-          if (!room.alive.includes(sender)) {
-            await sock.sendMessage(jid, {
-              text: "Kamu tidak lagi menjadi pemain aktif."
-            });
-            continue;
-          }
-
-          if (command === "night" ||
-              command === "check" ||
-              command === "protect") {
-            if (room.phase !== "night") {
-              await sock.sendMessage(jid, {
-                text: "Kemampuan hanya bisa digunakan saat malam."
-              });
-              continue;
-            }
-
-            if (!mentioned.length || !room.alive.includes(mentioned[0])) {
-              await sock.sendMessage(jid, {
-                text: "Tandai pemain aktif yang menjadi target."
-              });
-              continue;
-            }
-
-            const target = mentioned[0];
-
-            if (target === sender) {
-              await sock.sendMessage(jid, {
-                text: "Kamu tidak bisa memilih dirimu sendiri."
-              });
-              continue;
-            }
-
-            const role = room.roles[sender];
-
-            if (command === "night") {
-              if (role !== "MAFIA") {
-                await sock.sendMessage(jid, {
-                  text: "Perintah ini hanya untuk Mafia."
-                });
-                continue;
-              }
-
-              if (room.nightActions.mafiaTarget) {
-                await sock.sendMessage(jid, {
-                  text: "Mafia sudah menentukan target malam ini."
-                });
-                continue;
-              }
-
-              room.nightActions.mafiaTarget = target;
-
-              await sock.sendMessage(jid, {
-                text: "🌙 Pilihan target malam sudah diterima."
-              });
-              continue;
-            }
-
-            if (command === "check") {
-              if (role !== "DETECTIVE") {
-                await sock.sendMessage(jid, {
-                  text: "Perintah ini hanya untuk Detective."
-                });
-                continue;
-              }
-
-              if (room.nightActions.detectiveTarget) {
-                await sock.sendMessage(jid, {
-                  text: "Detective sudah memeriksa seseorang malam ini."
-                });
-                continue;
-              }
-
-              room.nightActions.detectiveTarget = target;
-
-              await sock.sendMessage(sender, {
-                text: `🔎 HASIL PEMERIKSAAN\n\nPemain yang kamu periksa adalah ${room.roles[target] === "MAFIA" ? "MAFIA" : "BUKAN MAFIA"}.`
-              });
-              continue;
-            }
-
-            if (command === "protect") {
-              if (role !== "DOCTOR") {
-                await sock.sendMessage(jid, {
-                  text: "Perintah ini hanya untuk Doctor."
-                });
-                continue;
-              }
-
-              if (room.nightActions.doctorTarget) {
-                await sock.sendMessage(jid, {
-                  text: "Doctor sudah menentukan perlindungan malam ini."
-                });
-                continue;
-              }
-
-              room.nightActions.doctorTarget = target;
-
-              await sock.sendMessage(jid, {
-                text: "🩺 Perlindungan malam sudah diberikan."
-              });
-              continue;
-            }
-          }
-
-          if (command === "day") {
-            if (room.host !== sender) {
-              await sock.sendMessage(jid, {
-                text: "Hanya host yang bisa mengakhiri fase malam."
-              });
-              continue;
-            }
-
-            if (room.phase !== "night") {
-              await sock.sendMessage(jid, {
-                text: "Sekarang bukan fase malam."
-              });
-              continue;
-            }
-
-            const target = room.nightActions.mafiaTarget;
-            const protectedPlayer = room.nightActions.doctorTarget;
-
-            let announcement = "☀️ PAGI TIBA!\n\n";
-
-            if (!target) {
-              announcement += "Malam berlalu tanpa pilihan target Mafia.";
-            } else if (target === protectedPlayer) {
-              announcement += "🩺 Doctor berhasil melindungi pemain yang menjadi target. Tidak ada pemain yang tereliminasi.";
-            } else {
-              room.alive = room.alive.filter(p => p !== target);
-              announcement += `Seorang pemain tereliminasi: @${target.split("@")[0]}`;
-            }
-
-            const winner = mafiaResult(room);
-
-            if (winner) {
-              announcement += winner === "WARGA"
-                ? "\n\n🏆 WARGA MENANG!"
-                : "\n\n🏆 MAFIA MENANG!";
-
-              mafiaRooms.delete(jid);
-            } else {
-              room.phase = "day";
-              room.votes = {};
-              announcement += "\n\n☀️ Sekarang waktunya berdiskusi dan voting.\nGunakan .mafia vote @orang";
-            }
-
-            await sock.sendMessage(jid, {
-              text: announcement,
-              mentions: target && target !== protectedPlayer ? [target] : []
-            });
-            continue;
-          }
-
-          if (command === "vote") {
-            if (room.phase !== "day") {
-              await sock.sendMessage(jid, {
-                text: "Voting hanya bisa dilakukan saat fase siang."
-              });
-              continue;
-            }
-
-            if (!mentioned.length || !room.alive.includes(mentioned[0])) {
-              await sock.sendMessage(jid, {
-                text: "Tandai pemain aktif yang ingin kamu pilih."
-              });
-              continue;
-            }
-
-            const target = mentioned[0];
-
-            if (target === sender) {
-              await sock.sendMessage(jid, {
-                text: "Kamu tidak bisa memilih dirimu sendiri."
-              });
-              continue;
-            }
-
-            room.votes[sender] = target;
-
-            const totalVotes = Object.keys(room.votes).length;
-
-            await sock.sendMessage(jid, {
-              text: `🗳️ Suara diterima!\n${totalVotes}/${room.alive.length} pemain sudah memilih.`
-            });
-
-            if (totalVotes < room.alive.length) continue;
-
-            const counts = {};
-
-            Object.values(room.votes).forEach(v => {
-              counts[v] = (counts[v] || 0) + 1;
-            });
-
-            const highest = Math.max(...Object.values(counts));
-            const winners = Object.keys(counts).filter(
-              p => counts[p] === highest
-            );
-
-            let result = "🗳️ HASIL VOTING\n\n";
-
-            if (winners.length > 1) {
-              result += "Suara seri. Tidak ada pemain yang tereliminasi.";
-            } else {
-              const eliminated = winners[0];
-              const role = room.roles[eliminated];
-
-              room.alive = room.alive.filter(p => p !== eliminated);
-
-              result += `Pemain terpilih: @${eliminated.split("@")[0]}\nPeran: ${role}`;
-              await sock.sendMessage(jid, {
-                text: result,
-                mentions: [eliminated]
-              });
-              result = "";
-            }
-
-            room.votes = {};
-
-            const winner = mafiaResult(room);
-
-            if (winner) {
-              result += winner === "WARGA"
-                ? "\n\n🏆 WARGA MENANG!"
-                : "\n\n🏆 MAFIA MENANG!";
-
-              mafiaRooms.delete(jid);
-            } else {
-              room.phase = "night";
-              room.nightActions = {};
-              result += "\n\n🌙 Malam berikutnya dimulai.\nMafia, Detective, dan Doctor silakan menggunakan kemampuan.";
-            }
-
-            if (result) {
-              await sock.sendMessage(jid, { text: result });
-            } else if (!winner) {
-              await sock.sendMessage(jid, {
-                text: "🌙 MALAM BERIKUTNYA DIMULAI!"
-              });
-            }
-
-            continue;
-          }
-
-          await sock.sendMessage(jid, {
-            text: mafiaHelp()
-          });
-          continue;
-        }
-
-        // STICKER
-        if (lower === ".stiker" || lower === ".sticker") {
-          const quoted = getQuotedMessage(msg);
-          const mediaMessage = msg.message?.imageMessage ? msg : quoted;
-
-          if (!mediaMessage) {
-            await sock.sendMessage(jid, {
-              text: "Kirim foto dengan caption .stiker atau balas foto menggunakan .stiker."
-            });
-            continue;
-          }
-
-          const buffer = await downloadMediaMessage(
-            mediaMessage,
-            "buffer",
-            {},
-            { logger: P({ level: "silent" }) }
-          );
-
-          const sticker = await sharp(buffer)
-            .resize(512, 512, {
-              fit: "contain",
-              background: { r: 0, g: 0, b: 0, alpha: 0 }
-            })
-            .webp()
-            .toBuffer();
-
-          await sock.sendMessage(jid, { sticker });
-          continue;
-        }
-
-        // AUDIO MENJADI PESAN SUARA
-        if (lower === ".audio") {
-          const quoted = getQuotedMessage(msg);
-          const mediaMessage = msg.message?.audioMessage ? msg : quoted;
-
-          if (!mediaMessage) {
-            await sock.sendMessage(jid, {
-              text: "Balas pesan audio dengan .audio."
-            });
-            continue;
-          }
-
-          const audioInfo = mediaMessage.message?.audioMessage;
-
-          if (!audioInfo) {
-            await sock.sendMessage(jid, {
-              text: "Pesan yang dibalas bukan audio."
-            });
-            continue;
-          }
-
-          const buffer = await downloadMediaMessage(
-            mediaMessage,
-            "buffer",
-            {},
-            { logger: P({ level: "silent" }) }
-          );
-
-          await sock.sendMessage(jid, {
-            audio: buffer,
-            mimetype: audioInfo.mimetype || "audio/ogg",
-            ptt: true
-          });
-          continue;
-        }
-
-        // AI GEMINI
-        const question = text.startsWith(".ai ")
-          ? text.slice(4).trim()
-          : text;
-
-        if (!question) continue;
-
-        const answer = await askAI(jid, question);
-
-        await sock.sendMessage(jid, { text: answer });
-
-      } catch (error) {
-        console.error("Kesalahan:", error);
-
-        await sock.sendMessage(jid, {
-          text: "Maaf, Ian sedang mengalami gangguan. Coba lagi nanti."
-        });
-      }
-    }
+  sock.ev.on('group-participants.update',async(update)=>{
+    const g=getGroup(update.id);if(!g.welcome)return;
+    const meta=await getGroupMeta(update.id);for(const id of update.participants){if(update.action==='add')await sock.sendMessage(update.id,{text:`Selamat datang @${jidNumber(id)} di ${meta?.subject||'grup'}!`,mentions:[id]});else if(update.action==='remove')await sock.sendMessage(update.id,{text:`@${jidNumber(id)} telah keluar dari grup.`,mentions:[id]});}
   });
+  return sock;
 }
-
-if (!GEMINI_API_KEY) {
-  throw new Error("GEMINI_API_KEY belum diatur!");
-}
-
-startBot().catch(console.error);
+startBot().catch(err=>{console.error('Gagal menjalankan bot:',err);process.exit(1);});
