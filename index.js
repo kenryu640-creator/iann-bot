@@ -90,16 +90,7 @@ async function startBot() {
 
   sock.ev.on("creds.update", saveCreds);
 
-  if (!state.creds.registered && WHATSAPP_NUMBER) {
-    setTimeout(async () => {
-      try {
-        const code = await sock.requestPairingCode(WHATSAPP_NUMBER);
-        console.log("PAIRING CODE:", code);
-      } catch (error) {
-        console.error(error);
-      }
-    }, 3000);
-  }
+  
 
   sock.ev.on("connection.update", ({ connection, lastDisconnect }) => {
     if (connection === "open") {
