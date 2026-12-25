@@ -211,128 +211,291 @@ async function handleCommand(m) {
   finally { await saveDB().catch(()=>{}); }
 }
 
+
+let reconnectTimer = null;
+let startingBot = false;
+
 async function startBot() {
-  await loadDB();
+  if (startingBot) return;
+  startingBot = true;
 
-  const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-  let version;
   try {
-    ({ version } = await fetchLatestBaileysVersion());
-  } catch (err) {
-    console.log('Tidak bisa mengambil versi Baileys terbaru:', err.message);
-  }
+    await loadDB();
 
-  const currentSock = makeWASocket({
-    version,
-    auth: state,
-    logger,
-    browser: ['IAN BOT', 'Chrome', '1.0.0'],
-    generateHighQualityLinkPreview: true
-  });
-  sock = currentSock;
+    const { state, saveCreds } =
+      await useMultiFileAuthState(AUTH_DIR);
 
-  let pairingRequested = false;
-  let reconnectScheduled = false;
+    let version;
 
-  currentSock.ev.on('creds.update', saveCreds);
+    try {
+      const latest = await fetchLatestBaileysVersion();
+      version = latest.version;
+      console.log('Baileys version:', version);
+    } catch (err) {
+      console.log(
+        'Gagal mengambil versi Baileys:',
+        err.message
+      );
+    }
 
-  currentSock.ev.on('connection.update', async (update) => {
-    const { connection, lastDisconnect } = update;
+    const currentSock = makeWASocket({
+      ...(version ? { version } : {}),
+      auth: state,
+      logger,
+      browser: ['IAN BOT', 'Chrome', '1.0.0'],
+      generateHighQualityLinkPreview: true,
+      syncFullHistory: false
+    });
 
-    if (
-      connection === 'connecting' &&
-      !state.creds.registered &&
-      !pairingRequested
-    ) {
-      pairingRequested = true;
-      const phoneNumber = (process.env.WHATSAPP_NUMBER || '').replace(/\D/g, '');
+    sock = currentSock;
+    startingBot = false;
 
-      if (!/^62\d{8,15}$/.test(phoneNumber)) {
-        console.log('WHATSAPP_NUMBER belum benar. Gunakan format 628xxxxxxxxxx tanpa + atau spasi.');
-      } else {
-        // Beri waktu socket mulai tersambung sebelum meminta kode pairing.
-        setTimeout(async () => {
-          if (sock !== currentSock) return;
-          try {
-            const pairingCode = await currentSock.requestPairingCode(phoneNumber);
-            console.log('========================================');
-            console.log('IAN BOT V6 PAIRING CODE:', pairingCode);
-            console.log('Masukkan kode di WhatsApp > Perangkat tertaut > Tautkan dengan nomor telepon.');
-            console.log('========================================');
-          } catch (error) {
-            console.error('Gagal meminta pairing code:', error?.message || error);
+    let pairingRequested = false;
+    let pairingTimer = null;
+
+    currentSock.ev.on('creds.update', async () => {
+      try {
+        await saveCreds();
+      } catch (err) {
+        console.error('Gagal menyimpan sesi:', err);
+      }
+    });
+
+    currentSock.ev.on(
+      'connection.update',
+      async (update) => {
+        const { connection, lastDisconnect } = update;
+
+        if (
+          connection === 'connecting' &&
+          !state.creds.registered &&
+          !pairingRequested
+        ) {
+          pairingRequested = true;
+
+          const phoneNumber =
+            (process.env.WHATSAPP_NUMBER || '')
+              .replace(/\D/g, '');
+
+          if (!/^62\d{8,15}$/.test(phoneNumber)) {
+            console.log(
+              'ERROR: WHATSAPP_NUMBER belum benar.'
+            );
+            console.log(
+              'Gunakan format 628xxxxxxxxxx.'
+            );
+          } else {
+            pairingTimer = setTimeout(async () => {
+              if (
+                sock !== currentSock ||
+                currentSock.ws?.readyState === 3
+              ) return;
+
+              try {
+                const code =
+                  await currentSock.requestPairingCode(
+                    phoneNumber
+                  );
+
+                console.log('');
+                console.log('==============================');
+                console.log('IAN BOT V6');
+                console.log('PAIRING CODE:', code);
+                console.log('==============================');
+                console.log(
+                  'Buka WhatsApp > Perangkat tertaut'
+                );
+                console.log(
+                  'Pilih Tautkan dengan nomor telepon.'
+                );
+                console.log('');
+              } catch (err) {
+                console.error(
+                  'PAIRING CODE ERROR:',
+                  err.message
+                );
+              }
+            }, 5000);
           }
-        }, 3000);
-      }
-    }
+        }
 
-    if (connection === 'open') {
-      console.log('IAN BOT V6 BERHASIL TERHUBUNG!');
-    }
+        if (connection === 'open') {
+          if (pairingTimer) {
+            clearTimeout(pairingTimer);
+            pairingTimer = null;
+          }
 
-    if (connection === 'close') {
-      const code = lastDisconnect?.error?.output?.statusCode;
-      console.log('Koneksi terputus:', code);
-      console.log('Detail koneksi:', lastDisconnect?.error?.message || 'Tidak ada detail');
+          console.log('');
+          console.log('==============================');
+          console.log('IAN BOT V6 BERHASIL TERHUBUNG!');
+          console.log('WhatsApp siap digunakan.');
+          console.log('==============================');
+          console.log('');
+        }
 
-      // 401 / loggedOut berarti kredensial ditolak. Jangan membuat loop reconnect.
-      if (code === DisconnectReason.loggedOut) {
-        console.log('Sesi WhatsApp logout atau tidak valid. Atur AUTH_DIR ke folder baru di Railway Variables, lalu deploy ulang untuk pairing baru.');
-        return;
-      }
+        if (connection === 'close') {
+          if (pairingTimer) {
+            clearTimeout(pairingTimer);
+            pairingTimer = null;
+          }
 
-      if (!reconnectScheduled) {
-        reconnectScheduled = true;
-        console.log('Mencoba menghubungkan ulang dalam 5 detik...');
-        setTimeout(() => {
-          startBot().catch((err) => console.error('Reconnect gagal:', err));
-        }, 5000);
-      }
-    }
-  });
+          const error = lastDisconnect?.error;
+          const code = error?.output?.statusCode;
 
-  currentSock.ev.on('messages.upsert', async ({ messages, type }) => {
-    if (type !== 'notify') return;
-    for (const m of messages) {
-      if (!m.message || m.key.fromMe) continue;
-      const sender = m.key.participant || m.key.remoteJid;
-      const ctx = m.message?.extendedTextMessage?.contextInfo;
-      const mentioned = [...(ctx?.mentionedJid || [])];
+          console.log('');
+          console.log('KONEKSI TERPUTUS');
+          console.log('Kode:', code);
+          console.log(
+            'Detail:',
+            error?.message || 'Tidak diketahui'
+          );
 
-      if (db.afk[sender] && textOf(m).trim().toLowerCase() !== 'afk') {
-        delete db.afk[sender];
-        await reply(m, 'Status AFK kamu telah dihapus.');
-        await saveDB();
-      }
-      for (const id of mentioned) {
-        if (db.afk[id]) {
-          await reply(m, `@${jidNumber(id)} sedang AFK: ${db.afk[id].reason}`, { mentions: [id] });
+          if (
+            code === DisconnectReason.loggedOut ||
+            code === 401
+          ) {
+            console.log(
+              'Sesi WhatsApp tidak valid atau logout.'
+            );
+            console.log(
+              'Diperlukan pairing ulang menggunakan AUTH_DIR baru.'
+            );
+            return;
+          }
+
+          if (!reconnectTimer) {
+            console.log(
+              'Mencoba menghubungkan ulang dalam 5 detik...'
+            );
+
+            reconnectTimer = setTimeout(() => {
+              reconnectTimer = null;
+
+              startBot().catch((err) => {
+                console.error(
+                  'RECONNECT ERROR:',
+                  err
+                );
+              });
+            }, 5000);
+          }
         }
       }
-      await handleCommand(m);
-    }
-  });
+    );
 
-  currentSock.ev.on('group-participants.update', async (update) => {
-    const g = getGroup(update.id);
-    if (!g.welcome) return;
-    const meta = await getGroupMeta(update.id);
-    for (const id of update.participants) {
-      if (update.action === 'add') {
-        await currentSock.sendMessage(update.id, {
-          text: `Selamat datang @${jidNumber(id)} di ${meta?.subject || 'grup'}!`,
-          mentions: [id]
-        });
-      } else if (update.action === 'remove') {
-        await currentSock.sendMessage(update.id, {
-          text: `@${jidNumber(id)} telah keluar dari grup.`,
-          mentions: [id]
-        });
+    currentSock.ev.on(
+      'messages.upsert',
+      async ({ messages, type }) => {
+        if (type !== 'notify') return;
+
+        for (const m of messages) {
+          try {
+            if (!m.message || m.key.fromMe) continue;
+
+            const sender =
+              m.key.participant || m.key.remoteJid;
+
+            const ctx =
+              m.message?.extendedTextMessage?.contextInfo;
+
+            const mentioned = [
+              ...(ctx?.mentionedJid || [])
+            ];
+
+            if (
+              db.afk[sender] &&
+              textOf(m).trim().toLowerCase() !== 'afk'
+            ) {
+              delete db.afk[sender];
+
+              await reply(
+                m,
+                'Status AFK kamu telah dihapus.'
+              );
+
+              await saveDB();
+            }
+
+            for (const id of mentioned) {
+              if (db.afk[id]) {
+                await reply(
+                  m,
+                  `@${jidNumber(id)} sedang AFK: ${db.afk[id].reason}`,
+                  { mentions: [id] }
+                );
+              }
+            }
+
+            await handleCommand(m);
+          } catch (err) {
+            console.error(
+              'MESSAGE HANDLER ERROR:',
+              err
+            );
+          }
+        }
       }
-    }
-  });
+    );
 
-  return currentSock;
+    currentSock.ev.on(
+      'group-participants.update',
+      async (update) => {
+        try {
+          const g = getGroup(update.id);
+
+          if (!g.welcome) return;
+
+          const meta = await getGroupMeta(update.id);
+
+          for (const id of update.participants) {
+            if (update.action === 'add') {
+              await currentSock.sendMessage(
+                update.id,
+                {
+                  text:
+                    `Selamat datang @${jidNumber(id)} di ${meta?.subject || 'grup'}!`,
+                  mentions: [id]
+                }
+              );
+            }
+
+            if (update.action === 'remove') {
+              await currentSock.sendMessage(
+                update.id,
+                {
+                  text:
+                    `@${jidNumber(id)} telah keluar dari grup.`,
+                  mentions: [id]
+                }
+              );
+            }
+          }
+        } catch (err) {
+          console.error(
+            'GROUP EVENT ERROR:',
+            err
+          );
+        }
+      }
+    );
+
+    return currentSock;
+
+  } catch (err) {
+    startingBot = false;
+    console.error('START BOT ERROR:', err);
+
+    if (!reconnectTimer) {
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+
+        startBot().catch(console.error);
+      }, 10000);
+    }
+  }
 }
 
-startBot().catch(err=>{console.error('Gagal menjalankan bot:',err);process.exit(1);});
+startBot().catch((err) => {
+  console.error('GAGAL MENJALANKAN IAN BOT:', err);
+  process.exit(1);
+});
