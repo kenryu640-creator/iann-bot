@@ -5,53 +5,10 @@ import makeWASocket, {
 } from "@whiskeysockets/baileys";
 
 import P from "pino";
-import QRCode from "qrcode";
-import { createServer } from "node:http";
+import qrcode from "qrcode-terminal";
 
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
 const memory = new Map();
-
-let reconnecting = false;
-let currentQR = "";
-
-const server = createServer(async (req, res) => {
-  const url = new URL(req.url, "http://localhost");
-
-  if (url.pathname === "/") {
-    res.end("Ian Bot aktif");
-    return;
-  }
-
-  const token = process.env.QR_PAGE_TOKEN;
-
-  if (!token || url.searchParams.get("token") !== token) {
-    res.statusCode = 401;
-    res.end("Akses ditolak");
-    return;
-  }
-
-  if (url.pathname === "/qr") {
-    if (!currentQR) {
-      res.end("QR belum tersedia");
-      return;
-    }
-
-    try {
-      const buffer = await QRCode.toBuffer(currentQR);
-      res.setHeader("Content-Type", "image/png");
-      res.end(buffer);
-    } catch (error) {
-      res.statusCode = 500;
-      res.end("Gagal membuat QR");
-    }
-    return;
-  }
-
-  res.statusCode = 404;
-  res.end("Tidak ditemukan");
-});
-
-server.listen(process.env.PORT || 8080, "0.0.0.0");
 
 async function askAI(jid, message) {
   if (!memory.has(jid)) memory.set(jid, []);
@@ -104,12 +61,12 @@ async function startBot() {
 
   sock.ev.on("creds.update", saveCreds);
 
-  sock.ev.on("connection.update", async (update) => {
+  sock.ev.on("connection.update", (update) => {
     const { connection, lastDisconnect, qr } = update;
 
     if (qr) {
-      currentQR = qr;
-      console.log("QR WhatsApp Ian tersedia.");
+      console.log("QR WhatsApp Ian:");
+      qrcode.generate(qr, { small: true });
     }
 
     if (connection === "connecting") {
@@ -117,28 +74,17 @@ async function startBot() {
     }
 
     if (connection === "open") {
-      currentQR = "";
       console.log("Ian berhasil terhubung ke WhatsApp!");
     }
 
     if (connection === "close") {
-      currentQR = "";
-
       const code = lastDisconnect?.error?.output?.statusCode;
 
-      console.error("DETAIL ERROR WHATSAPP:", lastDisconnect?.error);
+      console.log("Koneksi WhatsApp terputus:", code);
 
-      if (
-        code !== DisconnectReason.loggedOut &&
-        !reconnecting
-      ) {
-        reconnecting = true;
-
-        setTimeout(async () => {
-          reconnecting = false;
-          await startBot();
-        }, 5000);
-      } else if (code === DisconnectReason.loggedOut) {
+      if (code !== DisconnectReason.loggedOut) {
+        setTimeout(() => startBot(), 5000);
+      } else {
         console.log("Login ulang diperlukan.");
       }
     }
@@ -164,10 +110,7 @@ async function startBot() {
 
         const answer = await askAI(jid, text);
 
-        await sock.sendMessage(jid, {
-          text: answer
-        });
-
+        await sock.sendMessage(jid, { text: answer });
         await sock.sendPresenceUpdate("paused", jid);
       } catch (error) {
         console.error("Kesalahan:", error);
