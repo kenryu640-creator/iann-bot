@@ -16,7 +16,10 @@ async function askAI(jid, message) {
   if (!memory.has(jid)) memory.set(jid, []);
 
   const history = memory.get(jid);
-  history.push({ role: "user", parts: [{ text: message }] });
+  history.push({
+    role: "user",
+    parts: [{ text: message }]
+  });
 
   const response = await fetch(
     "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
@@ -33,21 +36,29 @@ async function askAI(jid, message) {
           }]
         },
         contents: history.slice(-10),
-        generationConfig: { maxOutputTokens: 1000 }
+        generationConfig: {
+          maxOutputTokens: 1000
+        }
       })
     }
   );
 
-  if (!response.ok) throw new Error(await response.text());
+  if (!response.ok) {
+    throw new Error(await response.text());
+  }
 
   const data = await response.json();
-  const answer = data.candidates?.[0]?.content?.parts?.[0]?.text;
+  const answer =
+    data.candidates?.[0]?.content?.parts?.[0]?.text;
 
   if (!answer) throw new Error("Jawaban AI kosong.");
 
-  history.push({ role: "model", parts: [{ text: answer }] });
-  memory.set(jid, history.slice(-10));
+  history.push({
+    role: "model",
+    parts: [{ text: answer }]
+  });
 
+  memory.set(jid, history.slice(-10));
   return answer;
 }
 
@@ -90,32 +101,58 @@ async function startBot() {
 
   sock.ev.on("creds.update", saveCreds);
 
-  
+  if (!state.creds.registered && WHATSAPP_NUMBER) {
+    setTimeout(async () => {
+      try {
+        const code =
+          await sock.requestPairingCode(
+            WHATSAPP_NUMBER.replace(/\D/g, "")
+          );
 
-  sock.ev.on("connection.update", ({ connection, lastDisconnect }) => {
-    if (connection === "open") {
-      console.log("Ian berhasil terhubung!");
-    }
+        console.log("PAIRING CODE:", code);
+      } catch (error) {
+        console.error("PAIRING ERROR:", error);
+      }
+    }, 5000);
+  }
 
-    if (connection === "close" && !reconnecting) {
-      const code = lastDisconnect?.error?.output?.statusCode;
+  sock.ev.on(
+    "connection.update",
+    ({ connection, lastDisconnect }) => {
+      if (connection === "open") {
+        console.log("Ian berhasil terhubung!");
+      }
 
-      if (code !== DisconnectReason.loggedOut) {
-        reconnecting = true;
-        setTimeout(() => {
-          reconnecting = false;
-          startBot().catch(console.error);
-        }, 5000);
+      if (connection === "close" && !reconnecting) {
+        const code =
+          lastDisconnect?.error?.output?.statusCode;
+
+        if (code !== DisconnectReason.loggedOut) {
+          reconnecting = true;
+
+          setTimeout(() => {
+            reconnecting = false;
+            startBot().catch(console.error);
+          }, 5000);
+        } else {
+          console.error(
+            "Sesi WhatsApp terputus. Perlu tautkan ulang."
+          );
+        }
       }
     }
-  });
+  );
 
   sock.ev.on("messages.upsert", async ({ messages }) => {
     for (const msg of messages) {
       if (!msg.message || msg.key.fromMe) continue;
 
       const jid = msg.key.remoteJid;
-      if (jid.endsWith("@g.us") || jid === "status@broadcast") continue;
+
+      if (
+        jid.endsWith("@g.us") ||
+        jid === "status@broadcast"
+      ) continue;
 
       const text = (
         msg.message.conversation ||
@@ -127,31 +164,34 @@ async function startBot() {
 
       try {
         if (text.toLowerCase() === ".menu") {
-          await sock.sendMessage(jid, { text: getMenu() });
+          await sock.sendMessage(jid, {
+            text: getMenu()
+          });
           continue;
         }
 
         if (text.toLowerCase() === ".profile") {
           await sock.sendMessage(jid, {
             text: `╭━━━ 🤖 PROFILE ━━━╮
-┃
 ┃ Nama: Ian
 ┃ Tipe: AI WhatsApp Bot
 ┃ AI: Google Gemini
 ┃ Bahasa: Indonesia
 ┃ Status: Aktif
-┃
 ╰━━━━━━━━━━━━━━━━╯`
           });
           continue;
         }
 
         if (text.toLowerCase() === ".time") {
-          const time = new Date().toLocaleString("id-ID", {
-            timeZone: "Asia/Jakarta",
-            dateStyle: "full",
-            timeStyle: "medium"
-          });
+          const time = new Date().toLocaleString(
+            "id-ID",
+            {
+              timeZone: "Asia/Jakarta",
+              dateStyle: "full",
+              timeStyle: "medium"
+            }
+          );
 
           await sock.sendMessage(jid, {
             text: `🕒 Waktu sekarang:\n${time}`
@@ -168,11 +208,12 @@ async function startBot() {
             "Kamu pasti bisa!"
           ];
 
-          const random = messages[
-            Math.floor(Math.random() * messages.length)
-          ];
+          const random =
+            messages[Math.floor(Math.random() * messages.length)];
 
-          await sock.sendMessage(jid, { text: random });
+          await sock.sendMessage(jid, {
+            text: random
+          });
           continue;
         }
 
@@ -183,7 +224,10 @@ async function startBot() {
         if (!question) continue;
 
         const answer = await askAI(jid, question);
-        await sock.sendMessage(jid, { text: answer });
+
+        await sock.sendMessage(jid, {
+          text: answer
+        });
 
       } catch (error) {
         console.error("Kesalahan:", error);
