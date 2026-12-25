@@ -215,8 +215,27 @@ async function startBot() {
   await loadDB();
   const {state,saveCreds}=await useMultiFileAuthState(AUTH_DIR);
   let version; try { ({version}=await fetchLatestBaileysVersion()); } catch {}
-  sock=makeWASocket({version,auth:state,logger,printQRInTerminal:true,browser:['IAN BOT','Chrome','1.0.0'],generateHighQualityLinkPreview:true});
+  sock=makeWASocket({version,auth:state,logger,printQRInTerminal:false,browser:['IAN BOT','Chrome','1.0.0'],generateHighQualityLinkPreview:true});
   sock.ev.on('creds.update',saveCreds);
+  // Minta kode pairing otomatis jika akun WhatsApp belum tertaut.
+  if (!state.creds.registered) {
+    const phoneNumber = (process.env.WHATSAPP_NUMBER || '').replace(/\D/g, '');
+    if (!phoneNumber) {
+      console.log('WHATSAPP_NUMBER belum diisi di Railway Variables (format: 628xxxxxxxxxx).');
+    } else {
+      setTimeout(async () => {
+        try {
+          const pairingCode = await sock.requestPairingCode(phoneNumber);
+          console.log('========================================');
+          console.log('IAN BOT V6 PAIRING CODE:', pairingCode);
+          console.log('Masukkan kode ini di WhatsApp > Perangkat tertaut.');
+          console.log('========================================');
+        } catch (error) {
+          console.error('Gagal meminta pairing code:', error?.message || error);
+        }
+      }, 5000);
+    }
+  }
   sock.ev.on('connection.update',({connection,lastDisconnect})=>{
     if(connection==='open') console.log('IAN BOT V6 terhubung.');
     if(connection==='close') {const code=lastDisconnect?.error?.output?.statusCode;console.log('Koneksi terputus:',code);if(code!==DisconnectReason.loggedOut) setTimeout(()=>startBot().catch(console.error),3000);else console.log('Sesi logout. Hapus folder auth lalu scan QR ulang.');}
