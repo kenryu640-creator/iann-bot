@@ -1,10 +1,7 @@
 import makeWASocket, {
   useMultiFileAuthState,
   DisconnectReason,
-  downloadMediaMessage,
-  generateWAMessageFromContent,
-  prepareWAMessageMedia,
-  proto
+  downloadMediaMessage
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import sharp from 'sharp';
@@ -14,10 +11,6 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { evaluate } from 'mathjs';
-import { Sticker, patchBaileysProto } from 'wa-sticker-formatter';
-
-// Tambahkan dukungan protokol Sound Sticker WhatsApp pada skema Baileys.
-patchBaileysProto(proto);
 
 if (ffmpegPath) ffmpeg.setFfmpegPath(ffmpegPath);
 
@@ -50,14 +43,14 @@ const mafiaGames = new Map();
 const antiSpam = new Map();
 
 const COMMANDS = [
-  'menu','ian','ping','runtime','time','date','botinfo',
+  'menu','ping','runtime','time','date','botinfo',
   'ai','ask','summarize','translate','grammar','caption','motivation',
   'tebak','suit','kuis','dice','coinflip','riddle','jawab','mafia',
   'daily','balance','bank','deposit','withdraw','transfer','leaderboard',
   'groupinfo','tagall','hidetag','admins','rules','setrules','welcome','antilink','kick',
-  'sticker','toimg','stikeraudio','qrtext',
+  'sticker','toimg','mp4audio','qrtext',
   'calc','password','reverse','base64enc','base64dec','uuid',
-  'maintenance','backupinfo','restart'
+  'maintenance','backupinfo','restart','help','ian'
 ];
 
 function getUser(id) {
@@ -96,17 +89,18 @@ function mentionsOf(m) {
   return m?.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
 }
 function parse(body) {
-  const clean = String(body || '').trim();
-  if (!clean) return { command: '', args: [], input: '', hasPrefix: false };
-  const hasPrefix = clean.startsWith(PREFIX);
-  const source = hasPrefix ? clean.slice(PREFIX.length).trim() : clean;
+  const trimmed = String(body || '').trim();
+  if (!trimmed) return { command: '', args: [], input: '', hasPrefix: false };
+  const hasPrefix = trimmed.startsWith(PREFIX);
+  const source = hasPrefix ? trimmed.slice(PREFIX.length).trim() : trimmed;
+  if (!source) return { command: '', args: [], input: '', hasPrefix: false };
   const parts = source.split(/\s+/);
   const command = (parts.shift() || '').toLowerCase();
-  // Perintah yang dikenal bisa dipakai tanpa titik maupun dengan prefix.
+  // Tanpa prefix, hanya jalankan kata pertama yang memang terdaftar sebagai perintah.
   if (!hasPrefix && !COMMANDS.includes(command)) {
     return { command: '', args: [], input: '', hasPrefix: false };
   }
-  return { command, args: parts, input: parts.join(' '), hasPrefix };
+  return { command, args: parts, input: parts.join(' '), hasPrefix: true };
 }
 function levelFor(xp) { return Math.floor(Math.sqrt(Math.max(0, xp) / 100)) + 1; }
 function addXP(user, n = 2) {
@@ -161,7 +155,7 @@ async function reply(jid, m, text, extra = {}) {
 }
 
 async function handleMedia(m, command, jid) {
-  const supported = ['sticker', 'toimg', 'stikeraudio'];
+  const supported = ['sticker', 'toimg', 'mp4audio'];
   if (!supported.includes(command)) return false;
   const source = quotedOf(m) || m;
   try {
@@ -191,58 +185,20 @@ async function handleMedia(m, command, jid) {
       return true;
     }
     if (!source.message?.videoMessage) {
-      await reply(jid, m, `Balas video yang memiliki suara dengan ${PREFIX}stikeraudio.`);
+      await reply(jid, m, `Balas video dengan ${PREFIX}mp4audio.`);
       return true;
     }
     const buf = await mediaBuffer(source);
-    const soundSticker = await new Sticker(buf, {
-      pack: 'IAN BOT',
-      author: 'IAN BOT',
-      categories: ['🔊'],
-      maxDuration: 10,
-      maxSize: 950 * 1024,
-      fps: 15,
-      quality: 75
-    }).toSoundSticker();
-
-    if (!soundSticker?.sticker?.length || !soundSticker?.audio?.length) {
-      throw new Error('Video tidak menghasilkan stiker atau audio. Pastikan video memiliki suara.');
+    const input = path.join(DATA_DIR, `${crypto.randomUUID()}.mp4`);
+    const output = input.replace(/\.mp4$/, '.mp3');
+    try {
+      await fs.writeFile(input, buf);
+      await new Promise((resolve, reject) => ffmpeg(input).noVideo().audioCodec('libmp3lame').audioBitrate(128).format('mp3').on('end', resolve).on('error', reject).save(output));
+      await sock.sendMessage(jid, { audio: await fs.readFile(output), mimetype: 'audio/mpeg', fileName: 'ian-audio.mp3' }, { quoted: m });
+    } finally {
+      await fs.rm(input, { force: true }).catch(() => {});
+      await fs.rm(output, { force: true }).catch(() => {});
     }
-
-    // Sound Sticker dikirim sebagai SATU audioStickerMessage: stiker animasi + audio tertaut.
-    const upload = { upload: sock.waUploadToServer };
-    const { audioMessage } = await prepareWAMessageMedia({
-      audio: soundSticker.audio,
-      mimetype: 'audio/ogg; codecs=opus',
-      ptt: false,
-      seconds: soundSticker.seconds
-    }, upload);
-    const { stickerMessage } = await prepareWAMessageMedia({
-      sticker: soundSticker.sticker,
-      isAnimated: true,
-      width: soundSticker.width,
-      height: soundSticker.height
-    }, upload);
-
-    const content = {
-      audioStickerMessage: {
-        message: {
-          stickerMessage: {
-            ...stickerMessage,
-            audioMessage: {
-              ...audioMessage,
-              waveform: soundSticker.waveform
-            }
-          }
-        }
-      }
-    };
-    const outgoing = generateWAMessageFromContent(jid, content, {
-      userJid: sock.user.id
-    });
-    await sock.relayMessage(jid, outgoing.message, {
-      messageId: outgoing.key.id
-    });
     return true;
   } catch (e) {
     await reply(jid, m, `Gagal memproses media: ${e.message}`);
@@ -372,8 +328,9 @@ async function handleMessage(m) {
   const jid = m.key.remoteJid;
   const sender = m.key.participant || jid;
   const body = textOf(m);
+  if (body.trim().toLowerCase() === 'menu') return reply(jid, m, menu());
   const p = parse(body);
-  if (!p.command) return;
+  if (!p.hasPrefix || !p.command) return;
   const { command, args, input } = p;
   if (!COMMANDS.includes(command)) return;
   const now = Date.now();
@@ -385,11 +342,11 @@ async function handleMessage(m) {
   if (db.settings.maintenance && !isOwner(sender)) return say('🔧 Bot sedang maintenance.');
 
   try {
-    if (['sticker','toimg','stikeraudio'].includes(command)) return handleMedia(m, command, jid);
+    if (['sticker','toimg','mp4audio'].includes(command)) return handleMedia(m, command, jid);
 
     switch (command) {
       case 'menu': case 'help': return say(menu());
-      case 'ian': return say('Halo! 👋 Aku IAN BOT. Ada yang bisa aku bantu? Ketik *menu* untuk melihat semua fitur.');
+      case 'ian': return say(`Halo! Aku IAN BOT 🤖\nKetik *menu* untuk melihat semua fitur.`);
       case 'ping': return say('🏓 PONG! IAN BOT aktif.');
       case 'runtime': return say(`⏱️ Uptime: ${uptime()}`);
       case 'time': return say(new Date().toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta' }) + ' WIB');
