@@ -48,7 +48,7 @@ const COMMANDS = [
   'tebak','suit','kuis','dice','coinflip','riddle','jawab','mafia',
   'daily','balance','bank','deposit','withdraw','transfer','leaderboard',
   'groupinfo','tagall','hidetag','admins','rules','setrules','welcome','antilink','kick',
-  'sticker','toimg','mp4audio','qrtext',
+  'sticker','toimg','stikeraudio','qrtext',
   'calc','password','reverse','base64enc','base64dec','uuid',
   'maintenance','backupinfo','restart'
 ];
@@ -154,7 +154,7 @@ async function reply(jid, m, text, extra = {}) {
 }
 
 async function handleMedia(m, command, jid) {
-  const supported = ['sticker', 'toimg', 'mp4audio'];
+  const supported = ['sticker', 'toimg', 'stikeraudio'];
   if (!supported.includes(command)) return false;
   const source = quotedOf(m) || m;
   try {
@@ -184,20 +184,12 @@ async function handleMedia(m, command, jid) {
       return true;
     }
     if (!source.message?.videoMessage) {
-      await reply(jid, m, `Balas video dengan ${PREFIX}mp4audio.`);
+      await reply(jid, m, `Balas video dengan ${PREFIX}stikeraudio.`);
       return true;
     }
     const buf = await mediaBuffer(source);
-    const input = path.join(DATA_DIR, `${crypto.randomUUID()}.mp4`);
-    const output = input.replace(/\.mp4$/, '.mp3');
-    try {
-      await fs.writeFile(input, buf);
-      await new Promise((resolve, reject) => ffmpeg(input).noVideo().audioCodec('libmp3lame').audioBitrate(128).format('mp3').on('end', resolve).on('error', reject).save(output));
-      await sock.sendMessage(jid, { audio: await fs.readFile(output), mimetype: 'audio/mpeg', fileName: 'ian-audio.mp3' }, { quoted: m });
-    } finally {
-      await fs.rm(input, { force: true }).catch(() => {});
-      await fs.rm(output, { force: true }).catch(() => {});
-    }
+    // WhatsApp sticker WebP tidak mendukung suara. Komprominya: kirim ulang video MP4 asli beserta audionya.
+    await sock.sendMessage(jid, { video: buf, mimetype: 'video/mp4', caption: '🎞️ Video dengan audio asli dari IAN BOT.' }, { quoted: m });
     return true;
   } catch (e) {
     await reply(jid, m, `Gagal memproses media: ${e.message}`);
@@ -340,7 +332,7 @@ async function handleMessage(m) {
   if (db.settings.maintenance && !isOwner(sender)) return say('🔧 Bot sedang maintenance.');
 
   try {
-    if (['sticker','toimg','mp4audio'].includes(command)) return handleMedia(m, command, jid);
+    if (['sticker','toimg','stikeraudio'].includes(command)) return handleMedia(m, command, jid);
 
     switch (command) {
       case 'menu': case 'help': return say(menu());
