@@ -1,7 +1,10 @@
 import makeWASocket, {
   useMultiFileAuthState,
   DisconnectReason,
-  downloadMediaMessage
+  downloadMediaMessage,
+  generateWAMessageFromContent,
+  prepareWAMessageMedia,
+  proto
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import sharp from 'sharp';
@@ -11,6 +14,10 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { evaluate } from 'mathjs';
+import { Sticker, patchBaileysProto } from 'wa-sticker-formatter';
+
+// Tambahkan dukungan protokol Sound Sticker WhatsApp pada skema Baileys.
+patchBaileysProto(proto);
 
 if (ffmpegPath) ffmpeg.setFfmpegPath(ffmpegPath);
 
@@ -184,12 +191,58 @@ async function handleMedia(m, command, jid) {
       return true;
     }
     if (!source.message?.videoMessage) {
-      await reply(jid, m, `Balas video dengan ${PREFIX}stikeraudio.`);
+      await reply(jid, m, `Balas video yang memiliki suara dengan ${PREFIX}stikeraudio.`);
       return true;
     }
     const buf = await mediaBuffer(source);
-    // WhatsApp sticker WebP tidak mendukung suara. Komprominya: kirim ulang video MP4 asli beserta audionya.
-    await sock.sendMessage(jid, { video: buf, mimetype: 'video/mp4', caption: '🎞️ Video dengan audio asli dari IAN BOT.' }, { quoted: m });
+    const soundSticker = await new Sticker(buf, {
+      pack: 'IAN BOT',
+      author: 'IAN BOT',
+      categories: ['🔊'],
+      maxDuration: 10,
+      maxSize: 950 * 1024,
+      fps: 15,
+      quality: 75
+    }).toSoundSticker();
+
+    if (!soundSticker?.sticker?.length || !soundSticker?.audio?.length) {
+      throw new Error('Video tidak menghasilkan stiker atau audio. Pastikan video memiliki suara.');
+    }
+
+    // Sound Sticker dikirim sebagai SATU audioStickerMessage: stiker animasi + audio tertaut.
+    const upload = { upload: sock.waUploadToServer };
+    const { audioMessage } = await prepareWAMessageMedia({
+      audio: soundSticker.audio,
+      mimetype: 'audio/ogg; codecs=opus',
+      ptt: false,
+      seconds: soundSticker.seconds
+    }, upload);
+    const { stickerMessage } = await prepareWAMessageMedia({
+      sticker: soundSticker.sticker,
+      isAnimated: true,
+      width: soundSticker.width,
+      height: soundSticker.height
+    }, upload);
+
+    const content = {
+      audioStickerMessage: {
+        message: {
+          stickerMessage: {
+            ...stickerMessage,
+            audioMessage: {
+              ...audioMessage,
+              waveform: soundSticker.waveform
+            }
+          }
+        }
+      }
+    };
+    const outgoing = generateWAMessageFromContent(jid, content, {
+      userJid: sock.user.id
+    });
+    await sock.relayMessage(jid, outgoing.message, {
+      messageId: outgoing.key.id
+    });
     return true;
   } catch (e) {
     await reply(jid, m, `Gagal memproses media: ${e.message}`);
