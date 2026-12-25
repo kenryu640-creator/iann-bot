@@ -68,7 +68,7 @@ async function startBot() {
       console.log("QR WhatsApp Ian:");
       qrcode.generate(qr, {
   small: true,
-  errorCorrectionLevel: "L"
+  margin: 1
 });
     }
 
