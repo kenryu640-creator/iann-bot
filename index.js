@@ -551,13 +551,29 @@ async function handleGroupGuard(m) {
   }
 }
 
+
 async function startBot() {
   if (reconnecting || shuttingDown) return;
   reconnecting = true;
+
+  let closed = false;
+  let reconnectTimer = null;
+
+  const scheduleReconnect = (delay = 5000) => {
+    if (shuttingDown || reconnectTimer) return;
+
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      startBot().catch(console.error);
+    }, delay);
+  };
+
   try {
     await fs.mkdir(AUTH_DIR, { recursive: true });
     await loadDB();
+
     const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+
     sock = makeWASocket({
       auth: state,
       logger: pino({ level: 'silent' }),
@@ -565,45 +581,87 @@ async function startBot() {
       markOnlineOnConnect: true,
       syncFullHistory: false
     });
+
     sock.ev.on('creds.update', saveCreds);
-    sock.ev.on('connection.update', async ({ connection, lastDisconnect }) => {
-      if (connection === 'connecting') console.log('🔄 Menghubungkan WhatsApp...');
+
+    sock.ev.on('connection.update', ({ connection, lastDisconnect }) => {
+      if (connection === 'connecting') {
+        console.log('🔄 Menghubungkan WhatsApp...');
+      }
+
       if (connection === 'open') {
-        console.log('✅ IAN BOT V6 terhubung.');
+        console.log('✅ IAN BOT V6 berhasil terhubung!');
         reconnecting = false;
       }
+
       if (connection === 'close') {
+        closed = true;
         reconnecting = false;
+
         const code = lastDisconnect?.error?.output?.statusCode;
+
+        console.error('❌ Koneksi WhatsApp terputus.');
+        console.error('Kode:', code);
+        console.error(
+          'Detail:',
+          lastDisconnect?.error?.message || 'Tidak tersedia'
+        );
+
         if (code === DisconnectReason.loggedOut) {
-          console.error('Sesi logout. Hapus AUTH_DIR dari volume hanya jika memang ingin pairing ulang.');
+          console.error('Sesi WhatsApp logout. Pairing ulang diperlukan.');
           return;
         }
+
         if (!shuttingDown) {
-          console.log('Koneksi terputus. Reconnect dalam 5 detik...');
-          setTimeout(() => startBot().catch(console.error), 5000);
+          console.log('🔄 Mencoba menghubungkan ulang dalam 5 detik...');
+          scheduleReconnect(5000);
         }
       }
     });
 
     if (!state.creds.registered) {
-      if (!WHATSAPP_NUMBER) throw new Error('Isi WHATSAPP_NUMBER di Railway Variables (format internasional tanpa +).');
-      await sleep(2500);
+      if (!WHATSAPP_NUMBER) {
+        throw new Error('WHATSAPP_NUMBER belum diisi di Railway Variables.');
+      }
+
+      console.log('⏳ Menunggu WebSocket siap...');
+
+      let attempts = 0;
+
+      while (
+        !closed &&
+        sock.ws?.readyState !== 1 &&
+        attempts < 80
+      ) {
+        await sleep(250);
+        attempts++;
+      }
+
+      if (closed || sock.ws?.readyState !== 1) {
+        throw new Error('Koneksi belum siap untuk meminta pairing code.');
+      }
+
+      console.log('🔑 Meminta pairing code...');
+
       const code = await sock.requestPairingCode(WHATSAPP_NUMBER);
+
       console.log('================================');
       console.log('IAN BOT V6 PAIRING CODE:', code);
-      console.log('Masukkan kode ini di WhatsApp > Perangkat tertaut > Tautkan dengan nomor telepon.');
+      console.log('Buka WhatsApp > Perangkat tertaut > Tautkan dengan nomor telepon.');
       console.log('================================');
     }
 
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
       if (type !== 'notify') return;
+
       for (const m of messages) {
         try {
           if (!m.message || m.key.fromMe) continue;
           await handleGroupGuard(m);
           await handleMessage(m);
-        } catch (e) { console.error('Message handler error:', e); }
+        } catch (e) {
+          console.error('Message handler error:', e);
+        }
       }
     });
 
@@ -611,7 +669,9 @@ async function startBot() {
       try {
         const group = getGroup(update.id);
         if (!group.welcome) return;
+
         const meta = await groupMeta(update.id);
+
         for (const participant of update.participants) {
           if (update.action === 'add') {
             await sock.sendMessage(update.id, {
@@ -620,15 +680,23 @@ async function startBot() {
             });
           }
         }
+
         await saveDB();
-      } catch (e) { console.error('Welcome handler:', e); }
+      } catch (e) {
+        console.error('Welcome handler:', e);
+      }
     });
+
   } catch (e) {
     reconnecting = false;
     console.error('Startup error:', e);
-    if (!shuttingDown) setTimeout(() => startBot().catch(console.error), 10000);
+
+    if (!shuttingDown) {
+      scheduleReconnect(10000);
+    }
   }
 }
+
 
 process.on('unhandledRejection', e => console.error('Unhandled rejection:', e));
 process.on('uncaughtException', e => console.error('Uncaught exception:', e));
