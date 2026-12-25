@@ -626,20 +626,18 @@ async function startBot() {
 
       console.log('⏳ Menunggu WebSocket siap...');
 
-      let attempts = 0;
+try {
+  await Promise.race([
+    sock.waitForSocketOpen(),
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('Timeout menunggu WebSocket')), 20000)
+    )
+  ]);
+} catch (error) {
+  throw new Error('WebSocket gagal siap: ' + error.message);
+}
 
-      while (
-        !closed &&
-        sock.ws?.readyState !== 1 &&
-        attempts < 80
-      ) {
-        await sleep(250);
-        attempts++;
-      }
-
-      if (closed || sock.ws?.readyState !== 1) {
-        throw new Error('Koneksi belum siap untuk meminta pairing code.');
-      }
+if (closed) return;
 
       console.log('🔑 Meminta pairing code...');
 
