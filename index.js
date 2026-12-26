@@ -518,7 +518,7 @@ async function requireAdmin(sock, jid, sender, reply) {
 }
 
 // ========================================
-// CONNECTION / PAIRING
+// CONNECTION / PAIRING - FIXED
 // ========================================
 
 function getDisconnectCode(lastDisconnect) {
@@ -526,13 +526,12 @@ function getDisconnectCode(lastDisconnect) {
 }
 
 async function startBot() {
-  if (starting) return;
+  if (starting || permanentlyDisconnected) return;
 
   starting = true;
 
   try {
     await loadDB();
-
     await fs.mkdir(AUTH_DIR, { recursive: true });
 
     const { state, saveCreds } =
@@ -556,13 +555,8 @@ async function startBot() {
         result.isLatest
       );
     } catch (error) {
-      console.error(
-        "[WHATSAPP] Gagal mengambil versi Web:",
-        error?.message || error
-      );
-
       throw new Error(
-        "Tidak bisa mengambil versi WhatsApp Web. Periksa koneksi server."
+        `Gagal mengambil versi WhatsApp Web: ${error.message}`
       );
     }
 
@@ -585,69 +579,87 @@ async function startBot() {
 
     sock.ev.on("creds.update", saveCreds);
 
-    let pairingStartedForThisSocket = false;
     let socketClosed = false;
+    let pairingStartedForThisSocket = false;
+
+    async function requestPairing() {
+      if (
+        socketClosed ||
+        pairingStartedForThisSocket ||
+        state.creds.registered
+      ) return;
+
+      if (!WHATSAPP_NUMBER) {
+        console.error(
+          "[PAIRING] WHATSAPP_NUMBER belum diatur di Railway Variables."
+        );
+        return;
+      }
+
+      pairingStartedForThisSocket = true;
+      pairingRequested = true;
+
+      try {
+        console.log("[PAIRING] Menyiapkan kode pairing...");
+
+        await sleep(2500);
+
+        if (socketClosed || state.creds.registered) return;
+
+        const code = await sock.requestPairingCode(
+          WHATSAPP_NUMBER
+        );
+
+        console.log("");
+        console.log("================================");
+        console.log("        KODE PAIRING IAN");
+        console.log("================================");
+        console.log("[PAIRING]", code);
+        console.log("Masukkan kode di WhatsApp akun BOT.");
+        console.log("Jangan gunakan kode lama.");
+        console.log("================================");
+        console.log("");
+      } catch (error) {
+        pairingStartedForThisSocket = false;
+        pairingRequested = false;
+
+        console.error(
+          "[PAIRING] Gagal membuat kode:",
+          error?.message || error
+        );
+      }
+    }
 
     sock.ev.on(
       "connection.update",
       async ({ connection, qr, lastDisconnect }) => {
-        if (qr && !state.creds.registered) {
-          if (
-            WHATSAPP_NUMBER &&
-            !pairingStartedForThisSocket &&
-            !pairingRequested
-          ) {
-            pairingStartedForThisSocket = true;
-            pairingRequested = true;
-
-            try {
-              await sleep(1000);
-
-              if (socketClosed) return;
-
-              console.log("[PAIRING] Meminta kode pairing...");
-
-              const code = await sock.requestPairingCode(
-                WHATSAPP_NUMBER
-              );
-
-              console.log("");
-              console.log("================================");
-              console.log("       KODE PAIRING IAN");
-              console.log("================================");
-              console.log("[PAIRING]", code);
-              console.log("Masukkan kode di WhatsApp akun BOT.");
-              console.log("================================");
-              console.log("");
-            } catch (error) {
-              pairingRequested = false;
-
-              console.error(
-                "[PAIRING] Gagal:",
-                error?.message || error
-              );
-            }
-          } else if (!WHATSAPP_NUMBER) {
-            console.error(
-              "[PAIRING] WHATSAPP_NUMBER belum diatur di Railway Variables."
-            );
-          }
+        // PAIRING
+        if (
+          (connection === "connecting" || qr) &&
+          !state.creds.registered &&
+          !pairingStartedForThisSocket
+        ) {
+          await requestPairing();
         }
 
+        // CONNECTED
         if (connection === "open") {
-          reconnectDelay = 3000;
+          reconnectDelay = 5000;
           pairingRequested = false;
+          permanentlyDisconnected = false;
 
+          console.log("");
           console.log("================================");
-          console.log("       IAN BOT V5 ONLINE");
+          console.log("         IAN BOT V5 ONLINE");
           console.log("================================");
-
-          console.log("[WHATSAPP] Terhubung.");
+          console.log("[WHATSAPP] Berhasil terhubung.");
           console.log("[OWNER] Nomor owner:", OWNER_NUMBER || "Belum diatur");
+          console.log("================================");
 
           return;
         }
 
+        // DISCONNECTED
         if (connection === "close" && !socketClosed) {
           socketClosed = true;
 
@@ -656,55 +668,80 @@ async function startBot() {
           }
 
           const code = getDisconnectCode(lastDisconnect);
-          const loggedOut = code === DisconnectReason.loggedOut;
+          const message =
+            lastDisconnect?.error?.message || "Tidak ada detail";
 
           console.error(
             "[WHATSAPP] Koneksi ditutup.",
             "Status:",
             code ?? "tidak diketahui",
             "Pesan:",
-            lastDisconnect?.error?.message ?? "tidak ada detail"
+            message
           );
 
-          if (loggedOut) {
-            pairingRequested = false;
+          pairingRequested = false;
 
+          // 401: SESSION REJECTED / LOGGED OUT
+          if (
+            code === DisconnectReason.loggedOut ||
+            code === 401
+          ) {
+            permanentlyDisconnected = true;
+
+            console.error("");
+            console.error("================================");
+            console.error("[WHATSAPP] SESI DITOLAK");
+            console.error("================================");
             console.error(
-              "[WHATSAPP] Sesi logout. Periksa auth_info dan lakukan pairing ulang jika diperlukan."
+              "WhatsApp menolak sesi autentikasi."
             );
+            console.error(
+              "Reconnect otomatis dihentikan."
+            );
+            console.error(
+              "Jangan hapus auth_info sebelum mencadangkannya."
+            );
+            console.error(
+              "Periksa perangkat tertaut dan lakukan pairing ulang."
+            );
+            console.error("================================");
 
             return;
           }
 
+          // STOP PREVIOUS TIMER
           if (reconnectTimer) {
             clearTimeout(reconnectTimer);
+            reconnectTimer = null;
           }
 
+          // BACKOFF
           const wait =
             code === DisconnectReason.restartRequired
-              ? 1000
+              ? 2000
               : reconnectDelay;
 
           reconnectDelay = Math.min(
             reconnectDelay * 2,
-            30000
+            60000
           );
 
           console.log(
-            `[WHATSAPP] Mencoba menyambung ulang dalam ${Math.ceil(wait / 1000)} detik...`
+            `[WHATSAPP] Mencoba koneksi ulang dalam ${Math.ceil(wait / 1000)} detik...`
           );
 
-          reconnectTimer = setTimeout(() => {
+          reconnectTimer = setTimeout(async () => {
+            reconnectTimer = null;
             pairingRequested = false;
 
-            startBot().catch(error => {
-              starting = false;
-
+            try {
+              await startBot();
+            } catch (error) {
               console.error(
-                "[WHATSAPP] Restart gagal:",
+                "[WHATSAPP] Reconnect error:",
                 error?.message || error
               );
-            });
+            }
           }, wait);
         }
       }
