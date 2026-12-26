@@ -1,6 +1,6 @@
 
 {
-  "name": "ian-multibot",
+  "name": "ian-ai-multibot",
   "version": "1.0.0",
   "type": "module",
   "main": "index.js",
@@ -8,7 +8,7 @@
     "start": "node index.js"
   },
   "dependencies": {
-    "baileys": "7.3.1",
+    "@whiskeysockets/baileys": "^6.7.18",
     "pino": "^9.6.0"
   }
 }
