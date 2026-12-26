@@ -1,9 +1,15 @@
-import {
-  default as makeWASocket,
+
+import * as baileys from '@whiskeysockets/baileys';
+
+const makeWASocket =
+  baileys.default?.default ||
+  baileys.default ||
+  baileys.makeWASocket;
+
+const {
   useMultiFileAuthState,
   DisconnectReason
-} from '@whiskeysockets/baileys';
-
+} = baileys;
 
 import pino from 'pino';
 import fs from 'node:fs/promises';
