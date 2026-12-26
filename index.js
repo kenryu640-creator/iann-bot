@@ -1,4 +1,3 @@
-
 import makeWASocket, {
   useMultiFileAuthState,
   DisconnectReason
@@ -12,32 +11,46 @@ const AUTH_DIR = process.env.AUTH_DIR || './auth_info';
 const DATA_DIR = process.env.DATA_DIR || './data';
 const WHATSAPP_NUMBER = (process.env.WHATSAPP_NUMBER || '').replace(/\D/g, '');
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
+const PREFIX = '.';
 
 const DB_FILE = path.join(DATA_DIR, 'ian-ai-data.json');
 
 fs.mkdirSync(AUTH_DIR, { recursive: true });
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
-let db = { chats: {} };
+let db = { users: {}, groups: {} };
 
-if (fs.existsSync(DB_FILE)) {
-  try {
+try {
+  if (fs.existsSync(DB_FILE)) {
     db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
-  } catch {
-    console.log('Database baru dibuat.');
   }
+} catch {
+  console.log('Database dibuat ulang.');
 }
 
 function saveDB() {
   fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2));
 }
 
-const histories = new Map();
-const MAX_HISTORY = 12;
+function getUser(jid) {
+  db.users[jid] ||= {
+    history: [],
+    balance: 100,
+    level: 1,
+    xp: 0,
+    lastDaily: 0
+  };
 
-function getHistory(jid) {
-  if (!histories.has(jid)) histories.set(jid, []);
-  return histories.get(jid);
+  return db.users[jid];
+}
+
+function getGroup(jid) {
+  db.groups[jid] ||= {
+    antilink: false,
+    welcome: false
+  };
+
+  return db.groups[jid];
 }
 
 async function askGemini(jid, prompt) {
@@ -45,14 +58,14 @@ async function askGemini(jid, prompt) {
     return 'API Gemini belum dipasang di Railway Variables.';
   }
 
-  const history = getHistory(jid);
+  const user = getUser(jid);
 
-  history.push({
+  user.history.push({
     role: 'user',
     parts: [{ text: prompt }]
   });
 
-  const contents = history.slice(-MAX_HISTORY);
+  user.history = user.history.slice(-16);
 
   try {
     const response = await fetch(
@@ -66,13 +79,10 @@ async function askGemini(jid, prompt) {
         body: JSON.stringify({
           systemInstruction: {
             parts: [{
-              text: `Kamu adalah IAN AI, asisten AI WhatsApp yang cerdas, ramah, natural, dan membantu.
-Jawab dalam bahasa yang digunakan pengguna.
-Jelaskan dengan jelas dan jangan mengarang informasi.
-Kamu bisa membantu belajar, coding, menulis, ide, dan obrolan sehari-hari.`
+              text: 'Kamu adalah IAN AI, asisten WhatsApp yang cerdas, ramah, natural, dan membantu. Jawab dengan bahasa pengguna.'
             }]
           },
-          contents,
+          contents: user.history,
           generationConfig: {
             temperature: 0.8,
             maxOutputTokens: 2048
@@ -84,157 +94,66 @@ Kamu bisa membantu belajar, coding, menulis, ide, dan obrolan sehari-hari.`
     const data = await response.json();
 
     if (!response.ok) {
-      console.error('Gemini API error:', data);
-      history.pop();
-      return 'AI sedang bermasalah. Coba lagi nanti.';
+      user.history.pop();
+      return 'Gemini sedang bermasalah. Coba lagi nanti.';
     }
 
     const answer =
       data.candidates?.[0]?.content?.parts
-        ?.map(part => part.text || '')
-        .join('') ||
-      'Maaf, aku belum bisa menjawab.';
+        ?.map(p => p.text || '')
+        .join('') || 'AI belum menghasilkan jawaban.';
 
-    history.push({
+    user.history.push({
       role: 'model',
       parts: [{ text: answer }]
     });
 
+    saveDB();
     return answer;
-  } catch (err) {
-    console.error('Gemini error:', err.message);
-    history.pop();
-    return 'Tidak dapat terhubung ke AI. Coba lagi nanti.';
+
+  } catch {
+    user.history.pop();
+    return 'Tidak dapat terhubung ke Gemini.';
   }
 }
 
-async function startBot() {
-  const { state, saveCreds } =
-    await useMultiFileAuthState(AUTH_DIR);
-
-  const sock = makeWASocket({
-    auth: state,
-    logger: pino({ level: 'silent' }),
-    printQRInTerminal: false,
-    browser: ['Ian AI', 'Chrome', '120.0.0'],
-    markOnlineOnConnect: false
-  });
-
-  sock.ev.on('creds.update', saveCreds);
-
-  sock.ev.on('connection.update', async (update) => {
-    const { connection, lastDisconnect, qr } = update;
-
-    if (qr && !state.creds.registered && WHATSAPP_NUMBER) {
-      try {
-        const code = await sock.requestPairingCode(WHATSAPP_NUMBER);
-        console.log('KODE PAIRING:', code);
-      } catch (err) {
-        console.error('Pairing error:', err.message);
-      }
-    }
-
-    if (connection === 'open') {
-      console.log('IAN AI berhasil terhubung ke WhatsApp!');
-    }
-
-    if (connection === 'close') {
-      const status =
-        lastDisconnect?.error?.output?.statusCode;
-
-      console.log('WhatsApp disconnect:', status);
-
-      if (status === DisconnectReason.loggedOut) {
-        console.log('Session logout. Pairing ulang diperlukan.');
-        return;
-      }
-
-      setTimeout(startBot, 5000);
-    }
-  });
-
-  sock.ev.on('messages.upsert', async ({ messages, type }) => {
-    if (type !== 'notify') return;
-
-    for (const msg of messages) {
-      if (!msg.message || msg.key.fromMe) continue;
-
-      const jid = msg.key.remoteJid;
-      if (!jid) continue;
-
-      const isGroup = jid.endsWith('@g.us');
-
-      const text =
-        msg.message.conversation ||
-        msg.message.extendedTextMessage?.text ||
-        msg.message.imageMessage?.caption ||
-        '';
-
-      if (!text.trim()) continue;
-
-      const command = text.trim().toLowerCase();
-
-      if (command === 'menu') {
-        await sock.sendMessage(jid, {
-          text: `IAN AI MULTIBOT
-
-🧠 Gemini AI
-💬 Chat natural
-📚 Tanya apa saja
-✍️ Menulis dan coding
-🧾 Memori percakapan
-
-Perintah:
-menu
-ping
-reset ai`
-        });
-        continue;
-      }
-
-      if (command === 'ping') {
-        await sock.sendMessage(jid, {
-          text: 'Pong! IAN AI aktif.'
-        });
-        continue;
-      }
-
-      if (command === 'reset ai') {
-        histories.delete(jid);
-        await sock.sendMessage(jid, {
-          text: 'Memori percakapan AI direset.'
-        });
-        continue;
-      }
-
-      if (isGroup) {
-        const mentioned =
-          msg.message.extendedTextMessage?.contextInfo
-            ?.mentionedJid || [];
-
-        const botJid = sock.user?.id;
-
-        if (!text.toLowerCase().startsWith('ian ') &&
-            !mentioned.some(id => id === botJid)) {
-          continue;
-        }
-      }
-
-      await sock.sendPresenceUpdate('composing', jid);
-
-      const prompt = isGroup
-        ? text.replace(/^ian\s+/i, '')
-        : text;
-
-      const answer = await askGemini(jid, prompt);
-
-      await sock.sendMessage(jid, {
-        text: answer
-      }, {
-        quoted: msg
-      });
-    }
-  });
-}
-
-startBot().catch(console.error);
+const MENU = `
+╭━━━〔 IAN AI MULTIBOT 〕━━━
+│
+│ 🤖 AI CHAT
+│ .ai <pertanyaan>
+│ reset ai
+│
+│ 🎮 GAME
+│ .tebak
+│ .mathgame
+│ .slot
+│ .suit
+│
+│ 💰 EKONOMI
+│ .profile
+│ .daily
+│ .balance
+│ .transfer
+│ .leaderboard
+│
+│ 🛠 TOOLS
+│ .ping
+│ .menu
+│ .quote
+│ .math
+│
+│ 👥 GRUP
+│ .tagall
+│ .hidetag
+│ .groupinfo
+│ .link
+│ .kick
+│ .promote
+│ .demote
+│ .open
+│ .close
+│
+╰━━━━━━━━━━━━━━━━━━━
+IAN AI MULTIBOT
+`;
