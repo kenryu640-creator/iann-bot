@@ -1,8 +1,9 @@
-
-import makeWASocket, {
+import {
+  default as makeWASocket,
   useMultiFileAuthState,
   DisconnectReason
 } from '@whiskeysockets/baileys';
+
 
 import pino from 'pino';
 import fs from 'node:fs/promises';
