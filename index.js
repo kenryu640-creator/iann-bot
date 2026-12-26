@@ -11,7 +11,7 @@ const CONFIG = {
   authDir: "./auth_info",
   dataDir: "./data",
   dbFile: "./data/ian-memory.json",
-  geminiModel: "gemini-2.5-flash",
+  geminiModel: "gemini-3.5-flash-lite",
   maxHistory: 20
 };
 
