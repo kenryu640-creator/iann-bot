@@ -1,679 +1,337 @@
 
 import makeWASocket, {
-  DisconnectReason,
   useMultiFileAuthState,
-  fetchLatestWaWebVersion
-} from '@whiskeysockets/baileys';
+  DisconnectReason
+} from "@whiskeysockets/baileys";
 
-import pino from 'pino';
-import fs from 'node:fs/promises';
-import path from 'node:path';
+import pino from "pino";
+import fs from "node:fs/promises";
+import path from "node:path";
 
-// =====================================
-// IAN AI CONFIG
-// =====================================
-
-const AUTH_DIR = process.env.AUTH_DIR || './auth_info';
-const DATA_DIR = process.env.DATA_DIR || './data';
-
-const NUMBER = (process.env.WHATSAPP_NUMBER || '').replace(/\D/g, '');
-const API_KEY = process.env.GEMINI_API_KEY || '';
-const MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-
-const DB_FILE = path.join(DATA_DIR, 'ian-ai-data.json');
-
-const logger = pino({ level: 'silent' });
-
-const SYSTEM_PROMPT = `
-Kamu adalah IAN AI, asisten AI pribadi yang pintar,
-ramah, natural, dan komunikatif.
-
-Kamu harus:
-- Menjawab semua pertanyaan pengguna.
-- Menggunakan bahasa pengguna.
-- Memahami konteks percakapan.
-- Membantu coding dan teknologi.
-- Membantu matematika.
-- Membantu menulis dan menerjemahkan.
-- Menjelaskan berbagai pengetahuan.
-- Tidak mengarang informasi.
-- Memberikan jawaban jelas dan bermanfaat.
-
-Namamu adalah IAN AI.
-`;
-
-// =====================================
-// GLOBAL
-// =====================================
-
-let sock = null;
-let starting = false;
-let reconnectTimer = null;
-let reconnectAttempts = 0;
-let connectionGeneration = 0;
-
-const processed = new Set();
-
-const db = {
-  users: {}
+const CONFIG = {
+  authDir: "./auth_info",
+  dataDir: "./data",
+  dbFile: "./data/ian-memory.json",
+  geminiModel: "gemini-2.5-flash",
+  maxHistory: 20
 };
 
-const sleep = ms =>
-  new Promise(resolve => setTimeout(resolve, ms));
+const PHONE_NUMBER = process.env.WHATSAPP_NUMBER?.replace(/\D/g, "");
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 
-// =====================================
-// DATABASE
-// =====================================
+const SYSTEM_PROMPT = `
+Kamu adalah IAN AI, asisten AI yang ramah, cerdas, dan membantu.
+Jawab semua pertanyaan dengan jelas dan sesuai konteks.
+Gunakan bahasa yang dipakai pengguna.
+Jangan mengarang informasi jika tidak tahu.
+`;
 
-async function saveDB() {
-  await fs.mkdir(DATA_DIR, { recursive: true });
+let database = { conversations: {} };
+let reconnecting = false;
 
-  const temp = DB_FILE + '.tmp';
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-  await fs.writeFile(
-    temp,
-    JSON.stringify(db, null, 2)
-  );
-
-  await fs.rename(temp, DB_FILE);
-}
-
-async function loadDB() {
-  await fs.mkdir(DATA_DIR, { recursive: true });
+async function initialize() {
+  await fs.mkdir(CONFIG.dataDir, { recursive: true });
+  await fs.mkdir(CONFIG.authDir, { recursive: true });
 
   try {
-    const saved = JSON.parse(
-      await fs.readFile(DB_FILE, 'utf8')
-    );
-
-    db.users = saved.users || {};
-
-    console.log('[DATABASE] Loaded');
+    const raw = await fs.readFile(CONFIG.dbFile, "utf8");
+    database = JSON.parse(raw);
+    if (!database.conversations) database.conversations = {};
+    console.log("[DATABASE] Loaded");
   } catch {
-    await saveDB();
-
-    console.log('[DATABASE] Created');
+    await saveDatabase();
+    console.log("[DATABASE] Created");
   }
 }
 
-function getUser(jid) {
-  if (!db.users[jid]) {
-    db.users[jid] = {
-      history: []
-    };
-  }
-
-  return db.users[jid];
+async function saveDatabase() {
+  await fs.writeFile(
+    CONFIG.dbFile,
+    JSON.stringify(database, null, 2)
+  );
 }
 
-// =====================================
-// MESSAGE UTILITIES
-// =====================================
-
-function getContent(message) {
-  let content = message.message || {};
-
-  for (let i = 0; i < 5; i++) {
-    const next =
-      content.ephemeralMessage?.message ||
-      content.viewOnceMessage?.message ||
-      content.viewOnceMessageV2?.message;
-
-    if (!next) break;
-
-    content = next;
-  }
-
-  return content;
+function getConversationKey(jid, sender) {
+  return `${jid}:${sender || jid}`;
 }
 
-function getText(message) {
-  const m = getContent(message);
+function getMessageText(message) {
+  const msg = message?.message;
+  if (!msg) return "";
 
   return (
-    m.conversation ||
-    m.extendedTextMessage?.text ||
-    m.imageMessage?.caption ||
-    m.videoMessage?.caption ||
-    m.documentMessage?.caption ||
-    ''
+    msg.conversation ||
+    msg.extendedTextMessage?.text ||
+    msg.imageMessage?.caption ||
+    msg.videoMessage?.caption ||
+    msg.documentMessage?.caption ||
+    msg.buttonsResponseMessage?.selectedButtonId ||
+    msg.listResponseMessage?.singleSelectReply?.selectedRowId ||
+    ""
   ).trim();
 }
 
-function normalizeJid(jid) {
-  return String(jid || '')
-    .split(':')[0]
-    .split('@')[0];
-}
-
-function isGroup(jid) {
-  return jid.endsWith('@g.us');
-}
-
-function mentionedBot(message) {
-  const context =
-    getContent(message).extendedTextMessage?.contextInfo;
-
-  const mentions = context?.mentionedJid || [];
-
-  const bot = normalizeJid(sock?.user?.id);
-
-  return mentions.some(
-    jid => normalizeJid(jid) === bot
-  );
-}
-
-// =====================================
-// WHATSAPP REPLY
-// =====================================
-
-async function reply(jid, text, quoted) {
-  if (!sock || !text) return;
-
-  await sock.sendMessage(
-    jid,
-    {
-      text: String(text).slice(0, 12000)
-    },
-    quoted ? { quoted } : {}
-  );
-}
-
-// =====================================
-// GEMINI AI
-// =====================================
-
-async function askAI(jid, prompt) {
-  if (!API_KEY) {
-    return 'GEMINI_API_KEY belum dipasang di Railway Variables.';
+async function askGemini(key, prompt) {
+  if (!GEMINI_API_KEY) {
+    throw new Error("GEMINI_API_KEY belum diatur di Railway");
   }
 
-  const user = getUser(jid);
+  if (!database.conversations[key]) {
+    database.conversations[key] = [];
+  }
 
-  const oldHistory = [...user.history];
+  const history = database.conversations[key];
 
-  user.history.push({
-    role: 'user',
-    parts: [{ text: prompt }]
+  const contents = [
+    ...history,
+    {
+      role: "user",
+      parts: [{ text: prompt }]
+    }
+  ];
+
+  const url =
+    `https://generativelanguage.googleapis.com/v1beta/models/${CONFIG.geminiModel}:generateContent?key=${GEMINI_API_KEY}`;
+
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      systemInstruction: {
+        parts: [{ text: SYSTEM_PROMPT }]
+      },
+      contents,
+      generationConfig: {
+        temperature: 0.7,
+        maxOutputTokens: 2048
+      }
+    })
   });
 
-  user.history = user.history.slice(-30);
+  const result = await response.json();
 
-  const controller = new AbortController();
+  if (!response.ok) {
+    throw new Error(
+      result.error?.message || `Gemini HTTP ${response.status}`
+    );
+  }
 
-  const timeout = setTimeout(
-    () => controller.abort(),
-    60000
+  const answer = result.candidates?.[0]?.content?.parts
+    ?.map(part => part.text || "")
+    .join("")
+    .trim();
+
+  if (!answer) {
+    throw new Error("Gemini tidak memberikan jawaban");
+  }
+
+  database.conversations[key].push(
+    { role: "user", parts: [{ text: prompt }] },
+    { role: "model", parts: [{ text: answer }] }
   );
+
+  database.conversations[key] =
+    database.conversations[key].slice(-CONFIG.maxHistory);
+
+  await saveDatabase();
+
+  return answer;
+}
+
+async function connectWhatsApp() {
+  if (reconnecting) return;
+  reconnecting = true;
 
   try {
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': API_KEY
-        },
-        signal: controller.signal,
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [
-              { text: SYSTEM_PROMPT }
-            ]
-          },
-          contents: user.history,
-          generationConfig: {
-            temperature: 0.7,
-            maxOutputTokens: 2048
-          }
-        })
-      }
-    );
-
-    const data = await response.json();
-
-    if (!response.ok) {
-      console.error(
-        '[GEMINI ERROR]',
-        response.status,
-        data.error?.message
-      );
-
-      user.history = oldHistory;
-
-      return 'IAN AI sedang mengalami gangguan. Coba lagi nanti.';
-    }
-
-    const answer = data.candidates?.[0]?.content?.parts
-      ?.map(part => part.text || '')
-      .join('')
-      .trim();
-
-    if (!answer) {
-      user.history = oldHistory;
-
-      return 'IAN AI belum mendapatkan jawaban. Coba tanyakan kembali.';
-    }
-
-    user.history.push({
-      role: 'model',
-      parts: [{ text: answer }]
-    });
-
-    user.history = user.history.slice(-30);
-
-    await saveDB();
-
-    return answer;
-
-  } catch (error) {
-    user.history = oldHistory;
-
-    console.error('[AI ERROR]', error.message);
-
-    return 'Gagal menghubungi server AI. Silakan coba lagi.';
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
-// =====================================
-// RESET AI
-// =====================================
-
-async function resetAI(jid) {
-  getUser(jid).history = [];
-
-  await saveDB();
-
-  return 'Percakapan IAN AI berhasil direset. 🤖';
-}
-
-// =====================================
-// MESSAGE HANDLER
-// =====================================
-
-async function handleMessage(message) {
-  const jid = message.key.remoteJid;
-
-  if (!jid) return;
-  if (message.key.fromMe) return;
-  if (jid === 'status@broadcast') return;
-
-  const group = isGroup(jid);
-
-  // Grup hanya menjawab jika di-mention.
-  if (group && !mentionedBot(message)) {
-    return;
-  }
-
-  const text = getText(message);
-
-  if (!text) return;
-
-  const sender =
-    message.key.participant || jid;
-
-  const userJid = group
-    ? `${jid}:${sender}`
-    : sender;
-
-  const lower = text.toLowerCase().trim();
-
-  if (
-    lower === 'reset ai' ||
-    lower === 'reset percakapan'
-  ) {
-    await reply(
-      jid,
-      await resetAI(userJid),
-      message
-    );
-
-    return;
-  }
-
-  console.log(
-    '[MESSAGE]',
-    group ? 'GROUP' : 'PRIVATE',
-    text.slice(0, 100)
-  );
-
-  await reply(
-    jid,
-    '🤖 IAN AI sedang berpikir...',
-    message
-  );
-
-  const answer = await askAI(userJid, text);
-
-  await reply(jid, answer, message);
-}
-
-// =====================================
-// MESSAGE EVENTS
-// =====================================
-
-function registerMessages(socket) {
-  socket.ev.on(
-    'messages.upsert',
-    async ({ messages, type }) => {
-      if (type !== 'notify') return;
-
-      for (const message of messages) {
-        try {
-          const id = message.key.id;
-
-          if (!id || processed.has(id)) continue;
-
-          processed.add(id);
-
-          if (processed.size > 3000) {
-            processed.clear();
-          }
-
-          await handleMessage(message);
-
-        } catch (error) {
-          console.error(
-            '[MESSAGE ERROR]',
-            error.message
-          );
-        }
-      }
-    }
-  );
-}
-
-// =====================================
-// PAIRING SYSTEM
-// =====================================
-
-async function requestPairing(socket, generation, state) {
-  if (state.creds.registered || !NUMBER) {
-    return;
-  }
-
-  console.log('[PAIRING] Menunggu WebSocket siap...');
-
-  for (let i = 0; i < 30; i++) {
-    if (
-      sock !== socket ||
-      generation !== connectionGeneration ||
-      state.creds.registered
-    ) {
-      return;
-    }
-
-    const ready =
-      socket.ws?.readyState === 1;
-
-    if (ready) {
-      try {
-        const code = await socket.requestPairingCode(NUMBER);
-
-        console.log('================================');
-        console.log('IAN AI PAIRING CODE:', code);
-        console.log('================================');
-
-        return;
-
-      } catch (error) {
-        console.error(
-          '[PAIRING ERROR]',
-          error.message
-        );
-
-        return;
-      }
-    }
-
-    console.log(
-      `[PAIRING] WebSocket belum siap (${i + 1}/30)`
-    );
-
-    await sleep(2000);
-  }
-
-  console.error(
-    '[PAIRING] Timeout: WebSocket tidak berhasil siap.'
-  );
-}
-
-// =====================================
-// RECONNECT
-// =====================================
-
-function scheduleReconnect() {
-  if (reconnectTimer) return;
-
-  reconnectAttempts++;
-
-  const delay = Math.min(
-    5000 * Math.pow(2, reconnectAttempts - 1),
-    60000
-  );
-
-  console.log(
-    '[RECONNECT] Mencoba kembali dalam',
-    delay / 1000,
-    'detik.'
-  );
-
-  reconnectTimer = setTimeout(() => {
-    reconnectTimer = null;
-    startBot();
-  }, delay);
-}
-
-// =====================================
-// START BOT
-// =====================================
-
-async function startBot() {
-  if (starting) return;
-
-  starting = true;
-
-  const generation = ++connectionGeneration;
-
-  try {
-    await fs.mkdir(AUTH_DIR, { recursive: true });
+    console.log("[WHATSAPP] Menyiapkan autentikasi...");
 
     const { state, saveCreds } =
-      await useMultiFileAuthState(AUTH_DIR);
+      await useMultiFileAuthState(CONFIG.authDir);
 
-    console.log('[WHATSAPP] Mengambil versi live...');
-
-    const latest = await fetchLatestWaWebVersion();
-
-    if (
-      !latest?.version ||
-      !Array.isArray(latest.version)
-    ) {
-      throw new Error('Versi WhatsApp Web tidak valid.');
-    }
-
-    console.log(
-      '[WHATSAPP] Version:',
-      latest.version.join('.')
-    );
-
-    const socket = makeWASocket({
-      version: latest.version,
+    const sock = makeWASocket({
       auth: state,
-      logger,
-
-      browser: [
-        'IAN AI',
-        'Chrome',
-        '1.0.0'
-      ],
-
+      logger: pino({ level: "silent" }),
       printQRInTerminal: false,
-      syncFullHistory: false,
-      markOnlineOnConnect: false,
+      browser: ["IAN AI", "Chrome", "20.0.0"],
       connectTimeoutMs: 60000,
       defaultQueryTimeoutMs: 60000,
-      keepAliveIntervalMs: 30000,
-      emitOwnEvents: false
+      markOnlineOnConnect: false,
+      syncFullHistory: false
     });
 
-    sock = socket;
+    sock.ev.on("creds.update", saveCreds);
 
-    socket.ev.on('creds.update', saveCreds);
+    let pairingRequested = false;
 
-    registerMessages(socket);
+    sock.ev.on("connection.update", async update => {
+      const { connection, qr, lastDisconnect } = update;
 
-    // Pairing loop tidak lagi berhenti
-    // hanya karena WebSocket belum siap.
-    if (!state.creds.registered) {
-      requestPairing(socket, generation, state)
-        .catch(error => {
-          console.error(
-            '[PAIRING FATAL]',
-            error.message
+      console.log("[CONNECTION]", {
+        connection: connection || null,
+        hasQR: !!qr,
+        error: lastDisconnect?.error?.message || null
+      });
+
+      if (
+        (connection === "connecting" || qr) &&
+        !sock.authState.creds.registered &&
+        !pairingRequested
+      ) {
+        pairingRequested = true;
+
+        try {
+          if (!PHONE_NUMBER) {
+            throw new Error(
+              "WHATSAPP_NUMBER belum diatur di Railway Variables"
+            );
+          }
+
+          console.log("[PAIRING] Meminta kode...");
+          await sleep(2500);
+
+          const code = await sock.requestPairingCode(PHONE_NUMBER);
+          console.log("[PAIRING] KODE:", code);
+        } catch (error) {
+          pairingRequested = false;
+          console.error("[PAIRING ERROR]", error.message);
+        }
+      }
+
+      if (connection === "open") {
+        console.log("[WHATSAPP] Berhasil terhubung!");
+        reconnecting = false;
+      }
+
+      if (connection === "close") {
+        reconnecting = false;
+
+        const statusCode =
+          lastDisconnect?.error?.output?.statusCode;
+
+        console.log("[WHATSAPP] Koneksi terputus:", statusCode);
+
+        if (statusCode === DisconnectReason.loggedOut) {
+          console.log(
+            "[WHATSAPP] Akun logout. Perlu pairing ulang."
           );
-        });
-    }
-
-    socket.ev.on(
-      'connection.update',
-      update => {
-        if (
-          generation !== connectionGeneration ||
-          sock !== socket
-        ) {
           return;
         }
 
-        const {
-          connection,
-          lastDisconnect,
-          qr
-        } = update;
+        console.log("[WHATSAPP] Mencoba menghubungkan ulang...");
+        await sleep(3000);
+        connectWhatsApp();
+      }
+    });
 
-        console.log(
-          '[CONNECTION UPDATE]',
-          JSON.stringify({
-            connection,
-            hasQR: Boolean(qr),
-            wsReadyState: socket.ws?.readyState,
-            error:
-              lastDisconnect?.error?.message || null,
-            statusCode:
-              lastDisconnect?.error?.output?.statusCode || null
-          })
-        );
+    sock.ev.on("messages.upsert", async ({ messages, type }) => {
+      if (type !== "notify") return;
 
-        if (connection === 'open') {
-          starting = false;
-          reconnectAttempts = 0;
+      for (const message of messages) {
+        try {
+          if (!message.message) continue;
+          if (message.key.fromMe) continue;
 
-          console.log('================================');
-          console.log('IAN AI BERHASIL TERHUBUNG!');
-          console.log('Nomor:', socket.user?.id);
-          console.log('AI MODE: AUTOMATIC');
-          console.log('================================');
-        }
+          const jid = message.key.remoteJid;
+          if (!jid || jid === "status@broadcast") continue;
+          if (jid.endsWith("@newsletter")) continue;
 
-        if (connection === 'close') {
-          starting = false;
+          const isGroup = jid.endsWith("@g.us");
+          const sender = isGroup
+            ? message.key.participant
+            : jid;
 
-          const code =
-            lastDisconnect?.error?.output?.statusCode;
+          const text = getMessageText(message);
+          if (!text) continue;
 
-          console.error(
-            '[WHATSAPP DISCONNECTED]',
-            code,
-            lastDisconnect?.error?.message
+          const botJid = sock.user?.id?.split(":")[0];
+          const mentionedJids =
+            message.message?.extendedTextMessage
+              ?.contextInfo?.mentionedJid || [];
+
+          const isMentioned = mentionedJids.some(
+            id => id.split("@")[0].split(":")[0] === botJid
           );
 
-          sock = null;
+          if (isGroup && !isMentioned) continue;
 
-          if (code === DisconnectReason.loggedOut) {
-            console.error(
-              '[AUTH] Sesi logout. Penautan ulang diperlukan.'
-            );
+          const cleanedText = text
+            .replace(/@\d{5,}/g, "")
+            .trim();
 
-            return;
+          if (!cleanedText) continue;
+
+          const key = getConversationKey(jid, sender);
+
+          if (cleanedText.toLowerCase() === "reset ai") {
+            delete database.conversations[key];
+            await saveDatabase();
+
+            await sock.sendMessage(jid, {
+              text: "Percakapan AI berhasil direset."
+            }, { quoted: message });
+
+            continue;
           }
 
-          if (code === DisconnectReason.badSession) {
-            console.error(
-              '[AUTH] Sesi tidak valid. Perlu pemeriksaan autentikasi.'
+          console.log("[MESSAGE]", {
+            from: jid,
+            group: isGroup,
+            text: cleanedText.slice(0, 100)
+          });
+
+          await sock.sendPresenceUpdate("composing", jid);
+
+          const answer = await askGemini(key, cleanedText);
+
+          await sock.sendMessage(jid, {
+            text: answer
+          }, {
+            quoted: message
+          });
+
+          await sock.sendPresenceUpdate("paused", jid);
+
+        } catch (error) {
+          console.error("[MESSAGE ERROR]", error.message);
+
+          try {
+            await sock.sendMessage(
+              message.key.remoteJid,
+              {
+                text: "Maaf, IAN AI sedang mengalami gangguan. Coba lagi sebentar."
+              },
+              { quoted: message }
             );
-
-            return;
-          }
-
-          if (code === 405) {
-            console.error(
-              '[405] WhatsApp menolak handshake koneksi.'
-            );
-          }
-
-          scheduleReconnect();
+          } catch {}
         }
       }
-    );
+    });
 
-    starting = false;
-
-    console.log(
-      '[WHATSAPP] Socket berhasil dibuat. Menunggu status koneksi...'
-    );
-
+    console.log("[WHATSAPP] Socket dibuat.");
   } catch (error) {
-    starting = false;
+    reconnecting = false;
+    console.error("[START ERROR]", error);
 
-    console.error(
-      '[STARTUP ERROR]',
-      error.message
-    );
-
-    scheduleReconnect();
+    await sleep(5000);
+    connectWhatsApp();
   }
 }
 
-// =====================================
-// APPLICATION
-// =====================================
+async function start() {
+  console.log("================================");
+  console.log("          IAN AI");
+  console.log("       STARTING SYSTEM");
+  console.log("================================");
 
-async function main() {
-  console.log('================================');
-  console.log('          IAN AI');
-  console.log('       STARTING SYSTEM');
-  console.log('================================');
-
-  await loadDB();
-
-  if (!API_KEY) {
-    console.warn(
-      '[WARNING] GEMINI_API_KEY belum dipasang.'
-    );
-  }
-
-  if (!NUMBER) {
-    console.warn(
-      '[WARNING] WHATSAPP_NUMBER belum dipasang.'
-    );
-  }
-
-  await startBot();
+  await initialize();
+  await connectWhatsApp();
 }
 
-process.on('unhandledRejection', error => {
-  console.error('[UNHANDLED REJECTION]', error);
-});
-
-process.on('uncaughtException', error => {
-  console.error('[UNCAUGHT EXCEPTION]', error);
-  process.exit(1);
-});
-
-main().catch(error => {
-  console.error('[FATAL]', error);
+start().catch(error => {
+  console.error("[FATAL ERROR]", error);
   process.exit(1);
 });
