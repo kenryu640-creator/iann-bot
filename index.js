@@ -5,98 +5,19 @@ import makeWASocket, {
 } from 'baileys';
 
 import pino from 'pino';
-import fs from 'node:fs/promises';
-import path from 'node:path';
+import fs from 'node:fs';
 
-const WHATSAPP_NUMBER = (process.env.WHATSAPP_NUMBER || '').replace(/\D/g, '');
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
 const AUTH_DIR = process.env.AUTH_DIR || './auth_info';
+const WHATSAPP_NUMBER = (process.env.WHATSAPP_NUMBER || '').replace(/\D/g, '');
 
-const histories = new Map();
-let reconnectTimer = null;
-let starting = false;
-let stopped = false;
-
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-
-async function askGemini(chatId, prompt) {
-  if (!GEMINI_API_KEY) {
-    throw new Error('GEMINI_API_KEY belum diisi di Railway Variables.');
-  }
-
-  const history = histories.get(chatId) || [];
-
-  const contents = [
-    ...history,
-    {
-      role: 'user',
-      parts: [{ text: prompt }]
-    }
-  ];
-
-  const response = await fetch(
-    'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': GEMINI_API_KEY
-      },
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{
-            text: 'Kamu adalah Ian AI, asisten WhatsApp yang cerdas, ramah, santai, dan membantu. Jawab dalam bahasa pengguna, terutama bahasa Indonesia. Jawab jelas dan natural.'
-          }]
-        },
-        contents
-      })
-    }
-  );
-
-  const data = await response.json();
-
-  if (!response.ok) {
-    throw new Error(data?.error?.message || 'Gemini gagal merespons.');
-  }
-
-  const answer =
-    data?.candidates?.[0]?.content?.parts
-      ?.map(part => part.text || '')
-      .join('') || 'AI tidak memberikan jawaban.';
-
-  history.push(
-    { role: 'user', parts: [{ text: prompt }] },
-    { role: 'model', parts: [{ text: answer }] }
-  );
-
-  if (history.length > 20) {
-    history.splice(0, 2);
-  }
-
-  histories.set(chatId, history);
-
-  return answer;
-}
-
-function extractText(message) {
-  const m = message?.message || {};
-
-  return (
-    m.conversation ||
-    m.extendedTextMessage?.text ||
-    m.imageMessage?.caption ||
-    m.videoMessage?.caption ||
-    ''
-  ).trim();
-}
+let isConnecting = false;
 
 async function startBot() {
-  if (starting || stopped) return;
-
-  starting = true;
+  if (isConnecting) return;
+  isConnecting = true;
 
   try {
-    await fs.mkdir(AUTH_DIR, { recursive: true });
+    fs.mkdirSync(AUTH_DIR, { recursive: true });
 
     const { state, saveCreds } =
       await useMultiFileAuthState(AUTH_DIR);
@@ -104,140 +25,92 @@ async function startBot() {
     const sock = makeWASocket({
       auth: state,
       logger: pino({ level: 'silent' }),
-      browser: ['Ian Gemini', 'Chrome', '20.0.0'],
-      markOnlineOnConnect: false,
-      syncFullHistory: false
+      printQRInTerminal: false,
+      browser: ['Ian MultiBot', 'Chrome', '120.0.0'],
+      connectTimeoutMs: 60000,
+      defaultQueryTimeoutMs: 60000,
+      keepAliveIntervalMs: 30000,
+      markOnlineOnConnect: false
     });
 
     sock.ev.on('creds.update', saveCreds);
 
-    sock.ev.on('connection.update', async update => {
-      const { connection, lastDisconnect } = update;
+    let pairingRequested = false;
 
-      if (connection === 'open') {
-        console.log('IAN GEMINI BERHASIL TERHUBUNG!');
-      }
+    sock.ev.on('connection.update', async (update) => {
+      const { connection, lastDisconnect, qr } = update;
 
-      if (connection === 'close') {
-        const code =
-          lastDisconnect?.error?.output?.statusCode;
+      if (qr && !state.creds.registered && !pairingRequested) {
+        pairingRequested = true;
 
-        console.log('Koneksi terputus:', code);
-        console.log(
-          'Detail:',
-          lastDisconnect?.error?.message || 'Tidak tersedia'
-        );
-
-        if (code === DisconnectReason.loggedOut) {
-          console.log('Session logout. Pairing ulang diperlukan.');
-          stopped = true;
+        if (!WHATSAPP_NUMBER) {
+          console.log('Isi WHATSAPP_NUMBER di Railway Variables.');
           return;
         }
 
-        if (!reconnectTimer && !stopped) {
-          reconnectTimer = setTimeout(() => {
-            reconnectTimer = null;
-            startBot().catch(console.error);
-          }, 5000);
+        try {
+          const code = await sock.requestPairingCode(
+            WHATSAPP_NUMBER
+          );
+
+          console.log('==============================');
+          console.log('KODE PAIRING WHATSAPP:', code);
+          console.log('Masukkan di Perangkat Tertaut');
+          console.log('==============================');
+        } catch (err) {
+          pairingRequested = false;
+          console.error('PAIRING GAGAL:', err.message);
+        }
+      }
+
+      if (connection === 'open') {
+        console.log('WhatsApp berhasil terhubung!');
+      }
+
+      if (connection === 'close') {
+        const status =
+          lastDisconnect?.error?.output?.statusCode;
+
+        console.log('Koneksi terputus:', status);
+
+        if (status !== DisconnectReason.loggedOut) {
+          isConnecting = false;
+          setTimeout(startBot, 5000);
+        } else {
+          console.log('Session logout. Perlu pairing ulang.');
+          isConnecting = false;
         }
       }
     });
-
-    if (!state.creds.registered) {
-      if (!WHATSAPP_NUMBER) {
-        throw new Error(
-          'WHATSAPP_NUMBER belum diisi di Railway Variables.'
-        );
-      }
-
-      console.log('Menunggu WebSocket siap...');
-
-      await Promise.race([
-        sock.waitForSocketOpen(),
-        sleep(20000).then(() => {
-          throw new Error('Timeout menunggu WebSocket.');
-        })
-      ]);
-
-      console.log('Meminta Pairing Code...');
-
-      const code = await sock.requestPairingCode(
-        WHATSAPP_NUMBER
-      );
-
-      console.log('==============================');
-      console.log('IAN GEMINI PAIRING CODE:', code);
-      console.log('==============================');
-      console.log(
-        'WhatsApp > Perangkat tertaut > Tautkan dengan nomor telepon'
-      );
-    }
 
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
       if (type !== 'notify') return;
 
-      for (const msg of messages) {
-        try {
-          if (!msg.message || msg.key.fromMe) continue;
+      const msg = messages[0];
+      if (!msg?.message || msg.key.fromMe) return;
 
-          const jid = msg.key.remoteJid;
+      const jid = msg.key.remoteJid;
+      if (!jid || jid.endsWith('@g.us')) return;
 
-          if (!jid || jid === 'status@broadcast') continue;
+      const text =
+        msg.message.conversation ||
+        msg.message.extendedTextMessage?.text ||
+        '';
 
-          const text = extractText(msg);
+      if (!text.trim()) return;
 
-          if (!text) continue;
-
-          console.log('Pesan masuk:', text);
-
-          await sock.sendPresenceUpdate('composing', jid);
-
-          const answer = await askGemini(jid, text);
-
-          await sock.sendMessage(
-            jid,
-            { text: answer },
-            { quoted: msg }
-          );
-
-          await sock.sendPresenceUpdate('paused', jid);
-
-        } catch (error) {
-          console.error('Gagal membalas pesan:', error);
-
-          try {
-            await sock.sendMessage(msg.key.remoteJid, {
-              text: 'Maaf, Ian AI sedang mengalami gangguan. Coba lagi nanti.'
-            });
-          } catch {}
-        }
+      if (text.toLowerCase() === 'ping') {
+        await sock.sendMessage(jid, {
+          text: 'Pong! Ian MultiBot aktif.'
+        });
       }
     });
 
-  } catch (error) {
-    console.error('Startup error:', error);
-
-    if (!reconnectTimer && !stopped) {
-      reconnectTimer = setTimeout(() => {
-        reconnectTimer = null;
-        startBot().catch(console.error);
-      }, 10000);
-    }
-  } finally {
-    starting = false;
+  } catch (err) {
+    console.error('BOT ERROR:', err);
+    isConnecting = false;
+    setTimeout(startBot, 10000);
   }
 }
 
-process.on('uncaughtException', error => {
-  console.error('Uncaught Exception:', error);
-});
-
-process.on('unhandledRejection', error => {
-  console.error('Unhandled Rejection:', error);
-});
-
-console.log('==============================');
-console.log('IAN GEMINI BOT');
-console.log('==============================');
-
-startBot().catch(console.error);
+startBot();
