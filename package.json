@@ -1,17 +1,15 @@
-
 {
   "name": "ian-ai",
-  "version": "2.0.0",
+  "version": "5.1.0",
   "type": "module",
-  "main": "index.js",
-  "scripts": {
-    "start": "node index.js"
-  },
-  "engines": {
-    "node": ">=20.0.0"
-  },
+  "scripts": {"start": "node index.js"},
   "dependencies": {
-    "@whiskeysockets/baileys": "7.3.1",
-    "pino": "^9.6.0"
+    "@whiskeysockets/baileys": "^6.7.18",
+    "ffmpeg-static": "^5.2.0",
+    "fluent-ffmpeg": "^2.1.3",
+    "mathjs": "^14.0.1",
+    "pino": "^9.5.0",
+    "qrcode": "^1.5.4",
+    "sharp": "^0.33.5"
   }
 }
