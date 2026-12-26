@@ -3,7 +3,7 @@ import makeWASocket, {
   useMultiFileAuthState,
   DisconnectReason,
   fetchLatestWaWebVersion
-} from '@whiskeysockets/baileys';
+} from 'baileys';
 
 import pino from 'pino';
 import fs from 'node:fs';
@@ -13,8 +13,8 @@ const WHATSAPP_NUMBER = (process.env.WHATSAPP_NUMBER || '').replace(/\D/g, '');
 
 let reconnectTimer;
 let isConnecting = false;
-let reconnectAttempts = 0;
 let pairingRequested = false;
+let reconnectAttempts = 0;
 
 async function startBot() {
   if (isConnecting) return;
@@ -26,16 +26,20 @@ async function startBot() {
     const { state, saveCreds } =
       await useMultiFileAuthState(AUTH_DIR);
 
-    const { version } = await fetchLatestWaWebVersion();
+    let version;
 
-    console.log('Versi WhatsApp Web:', version);
+    try {
+      ({ version } = await fetchLatestWaWebVersion());
+      console.log('WhatsApp Web version:', version);
+    } catch {
+      console.log('Tidak dapat mengambil versi Web terbaru, memakai default library.');
+    }
 
     const sock = makeWASocket({
-      version,
+      ...(version ? { version } : {}),
       auth: state,
       logger: pino({ level: 'silent' }),
-      printQRInTerminal: false,
-      browser: ['Ian MultiBot', 'Chrome', '145.0.0'],
+      browser: ['Ian MultiBot', 'Chrome', ''],
       connectTimeoutMs: 60000,
       defaultQueryTimeoutMs: 60000,
       keepAliveIntervalMs: 30000,
@@ -65,7 +69,7 @@ async function startBot() {
           );
 
           console.log('KODE PAIRING:', code);
-          console.log('Masukkan kode melalui Perangkat Tertaut.');
+          console.log('Masukkan kode di WhatsApp > Perangkat tertaut.');
         } catch (err) {
           pairingRequested = false;
           console.error('PAIRING ERROR:', err.message);
@@ -91,12 +95,21 @@ async function startBot() {
           return;
         }
 
+        if (status === 401 || status === 405) {
+          console.log('Autentikasi/koneksi ditolak. Menghentikan reconnect otomatis.');
+          return;
+        }
+
         if (reconnectTimer) clearTimeout(reconnectTimer);
 
         reconnectAttempts++;
-        const delay = Math.min(reconnectAttempts * 5000, 60000);
 
-        console.log(`Reconnect dalam ${delay / 1000} detik`);
+        const delay = Math.min(
+          reconnectAttempts * 5000,
+          60000
+        );
+
+        console.log(`Reconnect dalam ${delay / 1000} detik...`);
 
         reconnectTimer = setTimeout(() => {
           startBot().catch(console.error);
@@ -111,6 +124,7 @@ async function startBot() {
         if (!msg.message || msg.key.fromMe) continue;
 
         const jid = msg.key.remoteJid;
+
         if (!jid || jid.endsWith('@g.us')) continue;
 
         const text =
@@ -130,7 +144,7 @@ async function startBot() {
           await sock.sendMessage(jid, {
             text: `IAN MULTIBOT
 
-Fitur:
+Menu:
 - ping
 - menu
 
@@ -143,6 +157,8 @@ Status: Aktif`
   } catch (err) {
     console.error('BOT ERROR:', err.message);
     isConnecting = false;
+
+    if (reconnectTimer) clearTimeout(reconnectTimer);
 
     reconnectTimer = setTimeout(() => {
       startBot().catch(console.error);
