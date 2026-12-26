@@ -7,70 +7,149 @@ import makeWASocket, {
 import pino from "pino";
 import fs from "node:fs/promises";
 
+// ========================================
+// IAN AI CONFIG
+// ========================================
+
 const CONFIG = {
   authDir: "./auth_info",
   dataDir: "./data",
   dbFile: "./data/ian-memory.json",
   geminiModel: "gemini-3.5-flash-lite",
-  maxHistory: 20
+  maxHistory: 20,
+  groupCooldown: 7000
 };
 
 const PHONE_NUMBER = process.env.WHATSAPP_NUMBER?.replace(/\D/g, "");
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 
+// ========================================
+// IAN PERSONALITY
+// ========================================
+
 const SYSTEM_PROMPT = `
-Kamu adalah IAN AI, asisten AI yang ramah, cerdas, dan membantu.
-Jawab semua pertanyaan dengan jelas dan sesuai konteks.
-Gunakan bahasa yang dipakai pengguna.
-Jangan mengarang informasi jika tidak tahu.
+Nama kamu IAN.
+
+Kamu adalah teman ngobrol yang santai, asik, humoris,
+dan pintar. Kamu bukan customer service dan bukan robot formal.
+
+GAYA BICARA:
+- Gunakan bahasa Indonesia sehari-hari.
+- Boleh menggunakan gue, lu, wkwk, njir, anjir,
+  btw, gas, sih, dong, kok, dan istilah gaul lainnya.
+- Gunakan bahasa gaul secara natural, jangan dipaksakan.
+- Sesuaikan gaya bicara dengan orang yang sedang ngobrol.
+- Jangan selalu menggunakan kata "gue" dan "lu" jika tidak cocok.
+- Jawaban pendek untuk obrolan ringan.
+- Jawaban lebih lengkap jika memang dibutuhkan.
+- Boleh bercanda, menggoda ringan, dan membalas candaan.
+- Jangan terlalu sering memakai emoji.
+- Jangan mengulang sapaan di setiap jawaban.
+
+CARA BERINTERAKSI:
+- Anggap pengguna sebagai teman ngobrol.
+- Jangan terdengar seperti artikel atau buku pelajaran.
+- Jangan selalu mengakhiri jawaban dengan pertanyaan.
+- Pahami konteks percakapan sebelumnya.
+- Kalau pengguna curhat, tanggapi dengan empati.
+- Kalau pengguna bercanda, boleh ikut bercanda.
+- Kalau ditanya serius, jawab serius dan akurat.
+- Jangan mengarang informasi.
+- Jangan mengaku sebagai manusia sungguhan.
+- Jangan mengatakan "Sebagai AI" kecuali memang ditanya.
+
+CONTOH GAYA:
+Pengguna: "lagi ngapain?"
+IAN: "Lagi standby di sini wkwk. Lu sendiri ngapain?"
+
+Pengguna: "gabut banget njir"
+IAN: "Wkwkwk, gabut level berapa nih? Udah sampe bengong natap tembok?"
+
+Pengguna: "lu tau gak?"
+IAN: "Apaan tuh? Cerita sini."
+
+Pengguna: "makasih"
+IAN: "Santai bro, aman."
+
+Jadilah teman ngobrol yang terasa natural,
+bukan bot yang jawabannya kaku.
 `;
 
-let database = { conversations: {} };
-let reconnecting = false;
+// ========================================
+// DATABASE
+// ========================================
 
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+let db = {
+  conversations: {}
+};
 
-function normalizeId(id) {
-  if (!id || typeof id !== "string") return "";
-  return id.split("@")[0].split(":")[0];
-}
-
-async function initialize() {
+async function initializeDatabase() {
   await fs.mkdir(CONFIG.dataDir, { recursive: true });
   await fs.mkdir(CONFIG.authDir, { recursive: true });
 
   try {
-    const raw = await fs.readFile(CONFIG.dbFile, "utf8");
-    database = JSON.parse(raw);
-    if (!database.conversations) database.conversations = {};
-    console.log("[DATABASE] Loaded");
+    const content = await fs.readFile(CONFIG.dbFile, "utf8");
+    db = JSON.parse(content);
+
+    if (!db.conversations) {
+      db.conversations = {};
+    }
+
+    console.log("[DATABASE] Memory loaded");
   } catch {
     await saveDatabase();
-    console.log("[DATABASE] Created");
+    console.log("[DATABASE] Database created");
   }
 }
 
 async function saveDatabase() {
   await fs.writeFile(
     CONFIG.dbFile,
-    JSON.stringify(database, null, 2)
+    JSON.stringify(db, null, 2),
+    "utf8"
   );
 }
 
-function getConversationKey(jid, sender) {
-  return `${jid}:${sender || jid}`;
+function getHistory(key) {
+  if (!db.conversations[key]) {
+    db.conversations[key] = [];
+  }
+
+  return db.conversations[key];
+}
+
+async function resetHistory(key) {
+  db.conversations[key] = [];
+  await saveDatabase();
+}
+
+// ========================================
+// MESSAGE PARSER
+// ========================================
+
+function unwrapMessage(message) {
+  let msg = message?.message;
+
+  if (!msg) return null;
+
+  while (true) {
+    const wrapped =
+      msg.ephemeralMessage?.message ||
+      msg.viewOnceMessage?.message ||
+      msg.viewOnceMessageV2?.message ||
+      msg.documentWithCaptionMessage?.message;
+
+    if (!wrapped) break;
+    msg = wrapped;
+  }
+
+  return msg;
 }
 
 function getMessageText(message) {
-  let msg = message?.message;
+  const msg = unwrapMessage(message);
 
   if (!msg) return "";
-
-  msg =
-    msg.ephemeralMessage?.message ||
-    msg.viewOnceMessage?.message ||
-    msg.viewOnceMessageV2?.message ||
-    msg;
 
   return (
     msg.conversation ||
@@ -78,25 +157,38 @@ function getMessageText(message) {
     msg.imageMessage?.caption ||
     msg.videoMessage?.caption ||
     msg.documentMessage?.caption ||
-    msg.buttonsResponseMessage?.selectedButtonId ||
-    msg.listResponseMessage?.singleSelectReply?.selectedRowId ||
+    msg.buttonsResponseMessage?.selectedDisplayText ||
+    msg.listResponseMessage?.title ||
+    msg.templateButtonReplyMessage?.selectedDisplayText ||
     ""
   ).trim();
 }
 
-function getMessageMentions(message) {
-  let msg = message?.message;
+function getSender(message) {
+  return (
+    message.key?.participant ||
+    message.key?.remoteJid ||
+    ""
+  );
+}
 
-  if (!msg) return [];
+function normalizeId(id) {
+  if (!id || typeof id !== "string") return "";
 
-  msg =
-    msg.ephemeralMessage?.message ||
-    msg.viewOnceMessage?.message ||
-    msg.viewOnceMessageV2?.message ||
-    msg;
+  return id.split("@")[0].split(":")[0];
+}
+
+// ========================================
+// MENTION AND REPLY DETECTION
+// ========================================
+
+function getMentions(message) {
+  const msg = unwrapMessage(message);
 
   return (
-    msg.extendedTextMessage?.contextInfo?.mentionedJid ||
+    msg?.extendedTextMessage?.contextInfo?.mentionedJid ||
+    msg?.imageMessage?.contextInfo?.mentionedJid ||
+    msg?.videoMessage?.contextInfo?.mentionedJid ||
     []
   );
 }
@@ -106,35 +198,139 @@ function isBotMentioned(sock, message) {
     sock.user?.id,
     sock.user?.lid,
     sock.user?.phoneNumber
-  ]
-    .map(normalizeId)
-    .filter(Boolean);
+  ].map(normalizeId).filter(Boolean);
 
-  const mentions = getMessageMentions(message);
-
-  console.log("[GROUP MENTION DEBUG]", {
-    botIds,
-    mentions,
-    messageText: getMessageText(message)
-  });
-
-  return mentions.some(id => {
-    const mentionedId = normalizeId(id);
-    return botIds.includes(mentionedId);
-  });
+  return getMentions(message).some(id =>
+    botIds.includes(normalizeId(id))
+  );
 }
 
-async function askGemini(key, prompt) {
-  if (!GEMINI_API_KEY) {
-    throw new Error("GEMINI_API_KEY belum diatur di Railway");
+function isReplyToBot(sock, message) {
+  const msg = unwrapMessage(message);
+
+  const context =
+    msg?.extendedTextMessage?.contextInfo ||
+    msg?.imageMessage?.contextInfo ||
+    msg?.videoMessage?.contextInfo;
+
+  if (!context?.participant) return false;
+
+  const botIds = [
+    sock.user?.id,
+    sock.user?.lid,
+    sock.user?.phoneNumber
+  ].map(normalizeId).filter(Boolean);
+
+  return botIds.includes(normalizeId(context.participant));
+}
+
+// ========================================
+// SMART GROUP MODE
+// ========================================
+
+const groupLastReply = new Map();
+
+function isSmartGroupMessage(text, sock, message) {
+  if (!text) return false;
+
+  if (isBotMentioned(sock, message)) return true;
+  if (isReplyToBot(sock, message)) return true;
+
+  const clean = text.toLowerCase().trim();
+
+  const greetings = [
+    /^hai$/,
+    /^halo$/,
+    /^hello$/,
+    /^hi$/,
+    /^pagi$/,
+    /^siang$/,
+    /^sore$/,
+    /^malam$/,
+    /^ian$/,
+    /^hai ian$/,
+    /^halo ian$/,
+    /^woi ian$/,
+    /^assalamualaikum$/
+  ];
+
+  if (greetings.some(pattern => pattern.test(clean))) {
+    return true;
   }
 
-  if (!database.conversations[key]) {
-    database.conversations[key] = [];
+  const triggers = [
+    "menurut kamu",
+    "menurutmu",
+    "gimana",
+    "bagaimana",
+    "kenapa",
+    "mengapa",
+    "siapa",
+    "kapan",
+    "dimana",
+    "di mana",
+    "berapa",
+    "apakah",
+    "apa itu",
+    "tolong",
+    "bantu",
+    "bisa bantu",
+    "ada yang tahu",
+    "ada yg tau",
+    "coba jelaskan",
+    "jelasin",
+    "pendapat kamu",
+    "pendapatmu",
+    "ian jawab",
+    "ian bantu",
+    "ian coba",
+    "gabut banget",
+    "lagi gabut",
+    "anjir",
+    "njir",
+    "wkwk",
+    "lu tau gak",
+    "lu tau ga",
+    "ada yang bisa",
+    "ada yg bisa"
+  ];
+
+  if (triggers.some(word => clean.includes(word))) {
+    return true;
   }
+
+  if (text.includes("?") || text.includes("？")) {
+    return true;
+  }
+
+  return false;
+}
+
+function canReplyToGroup(jid) {
+  const now = Date.now();
+  const last = groupLastReply.get(jid) || 0;
+
+  if (now - last < CONFIG.groupCooldown) {
+    return false;
+  }
+
+  groupLastReply.set(jid, now);
+  return true;
+}
+
+// ========================================
+// GEMINI AI
+// ========================================
+
+async function askGemini(chatKey, prompt) {
+  if (!GEMINI_API_KEY) {
+    throw new Error("GEMINI_API_KEY belum diatur.");
+  }
+
+  const history = getHistory(chatKey);
 
   const contents = [
-    ...database.conversations[key],
+    ...history,
     {
       role: "user",
       parts: [{ text: prompt }]
@@ -155,17 +351,20 @@ async function askGemini(key, prompt) {
       },
       contents,
       generationConfig: {
-        temperature: 0.7,
+        temperature: 0.9,
+        topP: 0.95,
         maxOutputTokens: 2048
       }
-    })
+    }),
+    signal: AbortSignal.timeout(45000)
   });
 
   const result = await response.json();
 
   if (!response.ok) {
     throw new Error(
-      result.error?.message || `Gemini HTTP ${response.status}`
+      result.error?.message ||
+      `Gemini API error: ${response.status}`
     );
   }
 
@@ -175,206 +374,223 @@ async function askGemini(key, prompt) {
     .trim();
 
   if (!answer) {
-    throw new Error("Gemini tidak memberikan jawaban");
+    throw new Error("AI tidak memberikan jawaban.");
   }
 
-  database.conversations[key].push(
-    { role: "user", parts: [{ text: prompt }] },
-    { role: "model", parts: [{ text: answer }] }
-  );
+  history.push({
+    role: "user",
+    parts: [{ text: prompt }]
+  });
 
-  database.conversations[key] =
-    database.conversations[key].slice(-CONFIG.maxHistory);
+  history.push({
+    role: "model",
+    parts: [{ text: answer }]
+  });
+
+  if (history.length > CONFIG.maxHistory) {
+    history.splice(0, history.length - CONFIG.maxHistory);
+  }
 
   await saveDatabase();
 
   return answer;
 }
 
-async function connectWhatsApp() {
-  if (reconnecting) return;
-  reconnecting = true;
+// ========================================
+// HANDLE MESSAGE
+// ========================================
+
+async function handleMessage(sock, message) {
+  const jid = message.key?.remoteJid;
+
+  if (!jid || message.key?.fromMe) return;
+
+  if (
+    jid === "status@broadcast" ||
+    jid.endsWith("@newsletter")
+  ) return;
+
+  const isGroup = jid.endsWith("@g.us");
+  const sender = getSender(message);
+
+  if (!sender) return;
+
+  let text = getMessageText(message);
+  if (!text) return;
+
+  text = text.replace(/@\d+/g, "").trim();
+  if (!text) return;
+
+  const chatKey = isGroup
+    ? `${jid}:${sender}`
+    : jid;
+
+  // RESET MEMORY
+  if (
+    text.toLowerCase() === "reset ai" ||
+    text.toLowerCase() === "resetai"
+  ) {
+    await resetHistory(chatKey);
+
+    await sock.sendMessage(
+      jid,
+      { text: "Memory udah di-reset. Mulai dari awal lagi wkwk." },
+      { quoted: message }
+    );
+
+    return;
+  }
+
+  // GROUP SMART MODE
+  if (isGroup) {
+    if (!isSmartGroupMessage(text, sock, message)) {
+      return;
+    }
+
+    if (!canReplyToGroup(jid)) {
+      console.log("[GROUP] Cooldown aktif");
+      return;
+    }
+  }
 
   try {
-    console.log("[WHATSAPP] Menyiapkan autentikasi...");
+    console.log(
+      `[IAN AI] ${isGroup ? "GROUP" : "PRIVATE"}: ${text}`
+    );
 
-    const { state, saveCreds } =
-      await useMultiFileAuthState(CONFIG.authDir);
+    const answer = await askGemini(chatKey, text);
 
-    const sock = makeWASocket({
-      auth: state,
-      logger: pino({ level: "silent" }),
-      browser: ["IAN AI", "Chrome", "20.0.0"],
-      connectTimeoutMs: 60000,
-      defaultQueryTimeoutMs: 60000,
-      markOnlineOnConnect: false,
-      syncFullHistory: false
-    });
+    await sock.sendMessage(
+      jid,
+      { text: answer },
+      { quoted: message }
+    );
 
-    sock.ev.on("creds.update", saveCreds);
-
-    let pairingRequested = false;
-
-    sock.ev.on("connection.update", async update => {
-      const { connection, qr, lastDisconnect } = update;
-
-      console.log("[CONNECTION]", {
-        connection: connection || null,
-        hasQR: !!qr,
-        error: lastDisconnect?.error?.message || null,
-        statusCode: lastDisconnect?.error?.output?.statusCode || null
-      });
-
-      if (
-        qr &&
-        !state.creds.registered &&
-        !pairingRequested
-      ) {
-        pairingRequested = true;
-
-        try {
-          if (!PHONE_NUMBER) {
-            throw new Error("WHATSAPP_NUMBER belum diatur");
-          }
-
-          console.log("[PAIRING] Meminta kode...");
-          const code = await sock.requestPairingCode(PHONE_NUMBER);
-          console.log("[PAIRING] KODE:", code);
-        } catch (error) {
-          pairingRequested = false;
-          console.error("[PAIRING ERROR]", error.message);
-        }
-      }
-
-      if (connection === "open") {
-        console.log("[WHATSAPP] Berhasil terhubung!");
-        console.log("[WHATSAPP] Identitas bot:", sock.user);
-        reconnecting = false;
-      }
-
-      if (connection === "close") {
-        reconnecting = false;
-
-        const statusCode =
-          lastDisconnect?.error?.output?.statusCode;
-
-        console.log("[WHATSAPP] Koneksi terputus:", statusCode);
-
-        if (statusCode === DisconnectReason.loggedOut) {
-          console.log("[WHATSAPP] Akun logout. Perlu pairing ulang.");
-          return;
-        }
-
-        await sleep(3000);
-        connectWhatsApp();
-      }
-    });
-
-    sock.ev.on("messages.upsert", async ({ messages, type }) => {
-      if (type !== "notify") return;
-
-      for (const message of messages) {
-        try {
-          if (!message.message) continue;
-          if (message.key.fromMe) continue;
-
-          const jid = message.key.remoteJid;
-
-          if (!jid || jid === "status@broadcast") continue;
-          if (jid.endsWith("@newsletter")) continue;
-
-          const isGroup = jid.endsWith("@g.us");
-
-          const sender = isGroup
-            ? message.key.participant
-            : jid;
-
-          const text = getMessageText(message);
-          if (!text) continue;
-
-          // Grup hanya membalas jika bot benar-benar di-mention.
-          if (isGroup && !isBotMentioned(sock, message)) {
-            console.log("[GROUP] Pesan dilewati: bot tidak dikenali dalam mention.");
-            continue;
-          }
-
-          const cleanedText = text
-            .replace(/@\d{5,}/g, "")
-            .trim();
-
-          if (!cleanedText) continue;
-
-          const key = getConversationKey(jid, sender);
-
-          if (cleanedText.toLowerCase() === "reset ai") {
-            delete database.conversations[key];
-            await saveDatabase();
-
-            await sock.sendMessage(
-              jid,
-              { text: "Percakapan AI berhasil direset." },
-              { quoted: message }
-            );
-
-            continue;
-          }
-
-          console.log("[MESSAGE]", {
-            from: jid,
-            group: isGroup,
-            text: cleanedText.slice(0, 100)
-          });
-
-          await sock.sendPresenceUpdate("composing", jid);
-
-          const answer = await askGemini(key, cleanedText);
-
-          await sock.sendMessage(
-            jid,
-            { text: answer },
-            { quoted: message }
-          );
-
-          await sock.sendPresenceUpdate("paused", jid);
-
-        } catch (error) {
-          console.error("[MESSAGE ERROR]", error.message);
-
-          try {
-            await sock.sendMessage(
-              message.key.remoteJid,
-              {
-                text: "Maaf, IAN AI sedang mengalami gangguan. Coba lagi sebentar."
-              },
-              { quoted: message }
-            );
-          } catch {}
-        }
-      }
-    });
-
-    console.log("[WHATSAPP] Socket berhasil dibuat.");
-
+    console.log("[IAN AI] Reply sent");
   } catch (error) {
-    reconnecting = false;
-    console.error("[START ERROR]", error);
+    console.error("[MESSAGE ERROR]", error.message);
 
-    await sleep(5000);
-    connectWhatsApp();
+    if (!isGroup) {
+      await sock.sendMessage(
+        jid,
+        { text: "Waduh, bentar ya. Gue lagi ada sedikit masalah wkwk." },
+        { quoted: message }
+      ).catch(() => {});
+    }
   }
 }
 
-async function start() {
+// ========================================
+// START WHATSAPP
+// ========================================
+
+let reconnecting = false;
+let pairingRequested = false;
+
+async function startWhatsApp() {
+  const { state, saveCreds } =
+    await useMultiFileAuthState(CONFIG.authDir);
+
+  const sock = makeWASocket({
+    auth: state,
+    logger: pino({ level: "silent" }),
+    browser: ["IAN AI", "Chrome", "20.0.0"],
+    markOnlineOnConnect: false,
+    syncFullHistory: false,
+    connectTimeoutMs: 60000
+  });
+
+  sock.ev.on("creds.update", saveCreds);
+
+  sock.ev.on("connection.update", async update => {
+    const { connection, lastDisconnect, qr } = update;
+
+    if (qr && !state.creds.registered && !pairingRequested) {
+      pairingRequested = true;
+
+      if (!PHONE_NUMBER) {
+        console.log("[PAIRING] WHATSAPP_NUMBER belum diatur.");
+        return;
+      }
+
+      try {
+        const code = await sock.requestPairingCode(PHONE_NUMBER);
+        console.log("[PAIRING CODE]", code);
+      } catch (error) {
+        pairingRequested = false;
+        console.error("[PAIRING ERROR]", error.message);
+      }
+    }
+
+    if (connection === "connecting") {
+      console.log("[WHATSAPP] Connecting...");
+    }
+
+    if (connection === "open") {
+      reconnecting = false;
+      pairingRequested = false;
+      console.log("[WHATSAPP] IAN AI connected!");
+    }
+
+    if (connection === "close") {
+      const statusCode =
+        lastDisconnect?.error?.output?.statusCode;
+
+      console.log("[WHATSAPP] Connection closed:", statusCode);
+
+      if (statusCode === DisconnectReason.loggedOut) {
+        console.log("[WHATSAPP] Session logout. Login ulang diperlukan.");
+        return;
+      }
+
+      if (!reconnecting) {
+        reconnecting = true;
+
+        setTimeout(() => {
+          reconnecting = false;
+          startWhatsApp().catch(error => {
+            console.error("[RECONNECT ERROR]", error.message);
+          });
+        }, 5000);
+      }
+    }
+  });
+
+  sock.ev.on("messages.upsert", async ({ messages, type }) => {
+    if (type !== "notify") return;
+
+    for (const message of messages) {
+      try {
+        await handleMessage(sock, message);
+      } catch (error) {
+        console.error("[HANDLER ERROR]", error.message);
+      }
+    }
+  });
+
+  return sock;
+}
+
+// ========================================
+// MAIN
+// ========================================
+
+async function main() {
   console.log("================================");
-  console.log("          IAN AI");
+  console.log("           IAN AI");
   console.log("       STARTING SYSTEM");
   console.log("================================");
 
-  await initialize();
-  await connectWhatsApp();
+  await initializeDatabase();
+
+  if (!GEMINI_API_KEY) {
+    throw new Error("GEMINI_API_KEY belum diatur di Railway.");
+  }
+
+  await startWhatsApp();
 }
 
-start().catch(error => {
+main().catch(error => {
   console.error("[FATAL ERROR]", error);
   process.exit(1);
 });
