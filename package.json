@@ -1,14 +1,17 @@
 
 {
-  "name": "ian-ai-multibot",
-  "version": "1.0.0",
+  "name": "ian-ai",
+  "version": "2.0.0",
   "type": "module",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
   },
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "dependencies": {
-    "@whiskeysockets/baileys": "6.7.24",
+    "@whiskeysockets/baileys": "7.3.1",
     "pino": "^9.6.0"
   }
 }
