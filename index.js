@@ -1,8 +1,9 @@
 
 import makeWASocket, {
   useMultiFileAuthState,
-  DisconnectReason
-} from 'baileys';
+  DisconnectReason,
+  fetchLatestWaWebVersion
+} from '@whiskeysockets/baileys';
 
 import pino from 'pino';
 import fs from 'node:fs';
@@ -12,14 +13,11 @@ const WHATSAPP_NUMBER = (process.env.WHATSAPP_NUMBER || '').replace(/\D/g, '');
 
 let reconnectTimer;
 let isConnecting = false;
-let pairingRequested = false;
 let reconnectAttempts = 0;
-
-const logger = pino({ level: 'silent' });
+let pairingRequested = false;
 
 async function startBot() {
   if (isConnecting) return;
-
   isConnecting = true;
 
   try {
@@ -28,10 +26,14 @@ async function startBot() {
     const { state, saveCreds } =
       await useMultiFileAuthState(AUTH_DIR);
 
+    const { version } = await fetchLatestWaWebVersion();
+
+    console.log('Versi WhatsApp Web:', version);
+
     const sock = makeWASocket({
-      version: [2, 3000, 1033893291],
+      version,
       auth: state,
-      logger,
+      logger: pino({ level: 'silent' }),
       printQRInTerminal: false,
       browser: ['Ian MultiBot', 'Chrome', '145.0.0'],
       connectTimeoutMs: 60000,
@@ -53,7 +55,7 @@ async function startBot() {
         pairingRequested = true;
 
         if (!WHATSAPP_NUMBER) {
-          console.log('WHATSAPP_NUMBER belum diisi di Railway.');
+          console.log('Isi WHATSAPP_NUMBER di Railway Variables.');
           return;
         }
 
@@ -62,10 +64,8 @@ async function startBot() {
             WHATSAPP_NUMBER
           );
 
-          console.log('==============================');
           console.log('KODE PAIRING:', code);
-          console.log('==============================');
-          console.log('Masukkan kode di WhatsApp > Perangkat tertaut.');
+          console.log('Masukkan kode melalui Perangkat Tertaut.');
         } catch (err) {
           pairingRequested = false;
           console.error('PAIRING ERROR:', err.message);
@@ -91,21 +91,12 @@ async function startBot() {
           return;
         }
 
-        if (status === 405) {
-          console.log('HTTP 405: koneksi ditolak. Menghentikan reconnect otomatis agar tidak loop.');
-          return;
-        }
-
         if (reconnectTimer) clearTimeout(reconnectTimer);
 
         reconnectAttempts++;
+        const delay = Math.min(reconnectAttempts * 5000, 60000);
 
-        const delay = Math.min(
-          5000 * reconnectAttempts,
-          60000
-        );
-
-        console.log(`Reconnect dalam ${delay / 1000} detik...`);
+        console.log(`Reconnect dalam ${delay / 1000} detik`);
 
         reconnectTimer = setTimeout(() => {
           startBot().catch(console.error);
@@ -120,7 +111,6 @@ async function startBot() {
         if (!msg.message || msg.key.fromMe) continue;
 
         const jid = msg.key.remoteJid;
-
         if (!jid || jid.endsWith('@g.us')) continue;
 
         const text =
@@ -154,14 +144,10 @@ Status: Aktif`
     console.error('BOT ERROR:', err.message);
     isConnecting = false;
 
-    if (reconnectTimer) clearTimeout(reconnectTimer);
-
     reconnectTimer = setTimeout(() => {
       startBot().catch(console.error);
     }, 15000);
   }
 }
-
-fs.mkdirSync(AUTH_DIR, { recursive: true });
 
 startBot().catch(console.error);
