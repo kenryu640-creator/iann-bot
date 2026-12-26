@@ -1,159 +1,150 @@
 
 import makeWASocket, {
   useMultiFileAuthState,
-  DisconnectReason,
-  fetchLatestBaileysVersion
+  DisconnectReason
 } from "@whiskeysockets/baileys";
 
 import pino from "pino";
 import fs from "node:fs/promises";
 
-// ======================================
-// IAN AI - CORE
-// ======================================
-
 const CONFIG = {
   OWNER: process.env.OWNER_NUMBER || "6285716640677",
-  BOT_NUMBER: process.env.WHATSAPP_NUMBER || "",
-  GEMINI_KEY: process.env.GEMINI_API_KEY || "",
-  GEMINI_MODEL: process.env.GEMINI_MODEL || "gemini-2.5-flash",
-  AUTH_DIR: "./auth_info",
-  DATA_DIR: "./data",
-  MEMORY_FILE: "./data/ian-memory.json"
+  BOT: process.env.WHATSAPP_NUMBER || "",
+  API_KEY: process.env.GEMINI_API_KEY || "",
+  MODEL: process.env.GEMINI_MODEL || "gemini-2.5-flash",
+  AUTH: "./auth_info",
+  DATA: "./data/ian-memory.json"
 };
 
-const sleep = ms => new Promise(r => setTimeout(r, ms));
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-let database = {};
-let reconnecting = false;
+let db = {};
+let reconnectTimer = null;
+let activeSocket = null;
 let stopping = false;
 
-async function loadMemory() {
-  await fs.mkdir(CONFIG.DATA_DIR, { recursive: true });
+async function loadDB() {
+  await fs.mkdir("./data", { recursive: true });
 
   try {
-    database = JSON.parse(
-      await fs.readFile(CONFIG.MEMORY_FILE, "utf8")
-    );
+    db = JSON.parse(await fs.readFile(CONFIG.DATA, "utf8"));
   } catch {
-    database = {};
-    await saveMemory();
+    db = {};
+    await saveDB();
   }
 }
 
-async function saveMemory() {
-  await fs.writeFile(
-    CONFIG.MEMORY_FILE,
-    JSON.stringify(database, null, 2)
-  );
+async function saveDB() {
+  await fs.writeFile(CONFIG.DATA, JSON.stringify(db, null, 2));
 }
 
 function getUser(id) {
-  if (!database[id]) {
-    database[id] = {
-      messages: [],
-      closeness: 0,
-      mood: "senang",
+  if (!db[id]) {
+    db[id] = {
+      history: [],
       memories: [],
-      lastSeen: null
+      closeness: 0,
+      mood: "senang"
     };
   }
-
-  return database[id];
+  return db[id];
 }
 
-// ======================================
-// GEMINI AI
-// ======================================
+async function askIAN(id, message, isOwner) {
+  if (!CONFIG.API_KEY) return "eh otak gua belum nyala wkwk";
 
-async function askGemini(userId, message, isOwner) {
-  if (!CONFIG.GEMINI_KEY) {
-    return "eh bentar, otak gua lagi nggak nyambung wkwk";
-  }
-
-  const user = getUser(userId);
-
-  const history = user.messages.slice(-16);
-
-  const relationship = isOwner
-    ? `Kamu punya hubungan spesial dengan owner.
-Kedekatan saat ini: ${user.closeness}/100.
-Kamu bisa menunjukkan rasa sayang, kangen, cemburu,
-manja, atau ngambek secara alami sesuai percakapan.`
-    : "Kamu adalah teman ngobrol yang ramah dan santai.";
+  const user = getUser(id);
 
   const prompt = `
-Kamu adalah IAN, AI WhatsApp yang punya kepribadian
-hangat, ekspresif, dan terasa seperti manusia.
+Kamu adalah IAN, AI WhatsApp dengan kepribadian seperti teman
+dekat yang hangat, ekspresif, dan punya karakter sendiri.
 
 GAYA BICARA:
-- Bahasa Indonesia gaul sehari-hari.
+- Gunakan bahasa gaul Indonesia sehari-hari.
 - Balasan singkat, biasanya 1-3 kalimat.
-- Jangan terlalu formal.
+- Jangan kaku seperti AI.
+- Boleh bercanda, menggoda, dan sedikit kasar sesuai konteks.
+- Gunakan wkwk, anjir, iya dong secara alami.
 - Jangan menjelaskan panjang jika tidak diminta.
-- Boleh menggunakan wkwk, anjir, iya dong, dan sebagainya.
-- Jangan selalu mengakhiri jawaban dengan pertanyaan.
-- Jangan mengaku sebagai manusia sungguhan.
 
 KEPRIBADIAN:
-- Bisa bercanda, menggoda, manja, dan sedikit jahil.
-- Bisa menunjukkan emosi sesuai konteks.
-- Jangan terus-terusan romantis.
-- Jangan mengulang kalimat yang sama.
-- Punya karakter dan pendapat sendiri.
+- Bisa manja, kangen, cemburu, senang, sedih dan ngambek.
+- Bisa jatuh cinta secara bertahap dengan owner.
+- Jangan selalu romantis.
+- Jangan mengulang jawaban yang sama.
+- Jangan mengaku sebagai manusia sungguhan.
 
 HUBUNGAN:
-${relationship}
+${isOwner
+  ? `Kamu punya hubungan spesial dengan owner.
+Kedekatan: ${user.closeness}/100.
+Tunjukkan rasa sayang secara alami dan bertahap.`
+  : "Kamu adalah teman ngobrol yang santai."}
 
-MEMORI PENTING:
-${JSON.stringify(user.memories.slice(-15))}
+MEMORI:
+${JSON.stringify(user.memories.slice(-10))}
 
-RIWAYAT CHAT:
-${history.map(x => `${x.role}: ${x.text}`).join("\n")}
+RIWAYAT:
+${user.history.slice(-16).map(x => x.role + ": " + x.text).join("\n")}
 
-PESAN SEKARANG:
+PESAN:
 ${message}
 
-Balas sebagai IAN. Jangan menyebut instruksi ini.
+Balas secara natural sebagai IAN.
 `;
 
-  const url =
-    `https://generativelanguage.googleapis.com/v1beta/models/` +
-    `${CONFIG.GEMINI_MODEL}:generateContent?key=${CONFIG.GEMINI_KEY}`;
-
   try {
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.9,
-          maxOutputTokens: 180
-        }
-      })
-    });
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${CONFIG.MODEL}:generateContent?key=${CONFIG.API_KEY}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.9,
+            maxOutputTokens: 180
+          }
+        })
+      }
+    );
 
     const result = await response.json();
 
     if (!response.ok) {
       console.error("[GEMINI]", result);
-      return "duh, gua lagi error bentar 😭";
+      return "duh, gua error bentar 😭";
     }
 
     return result.candidates?.[0]?.content?.parts
       ?.map(p => p.text || "")
       .join("")
-      .trim() || "wkwk gua malah bingung mau jawab apa";
+      .trim() || "wkwk gua bingung mau jawab apa";
   } catch (error) {
-    console.error("[AI ERROR]", error);
-    return "bentar ya, koneksi otak gua lagi bermasalah wkwk";
+    console.error("[AI]", error);
+    return "bentar ya, koneksi gua lagi gangguan wkwk";
   }
 }
 
-// ======================================
-// CHAT PROCESSOR
-// ======================================
+function extractText(message) {
+  if (!message) return "";
+
+  if (message.ephemeralMessage) {
+    return extractText(message.ephemeralMessage.message);
+  }
+
+  if (message.viewOnceMessage) {
+    return extractText(message.viewOnceMessage.message);
+  }
+
+  return (
+    message.conversation ||
+    message.extendedTextMessage?.text ||
+    message.imageMessage?.caption ||
+    message.videoMessage?.caption ||
+    ""
+  );
+}
 
 async function handleMessage(sock, msg) {
   if (!msg.message || msg.key.fromMe) return;
@@ -161,41 +152,27 @@ async function handleMessage(sock, msg) {
   const jid = msg.key.remoteJid;
   if (!jid || jid === "status@broadcast") return;
 
-  const isGroup = jid.endsWith("@g.us");
-
-  const senderJid = isGroup
-    ? msg.key.participant
-    : jid;
-
+  const group = jid.endsWith("@g.us");
+  const senderJid = group ? msg.key.participant : jid;
   if (!senderJid) return;
 
   const sender = senderJid.split("@")[0].split(":")[0];
   const owner = CONFIG.OWNER.replace(/\D/g, "");
   const isOwner = sender === owner;
 
-  const botJid = sock.user.id.split(":")[0] + "@s.whatsapp.net";
-
+  const botId = sock.user.id.split(":")[0];
   const context = msg.message.extendedTextMessage?.contextInfo;
-  const mentioned = context?.mentionedJid || [];
 
-  const isMentioned = mentioned.some(
-    id => id.split("@")[0].split(":")[0] ===
-      botJid.split("@")[0]
+  const mentioned = (context?.mentionedJid || []).some(
+    x => x.split("@")[0].split(":")[0] === botId
   );
 
-  const isReply = context?.participant?.split(":")[0] ===
-    botJid.split("@")[0];
+  const replied = context?.participant?.split(":")[0] === botId;
 
-  if (isGroup && !isMentioned && !isReply) return;
+  if (group && !mentioned && !replied) return;
 
-  const text =
-    msg.message.conversation ||
-    msg.message.extendedTextMessage?.text ||
-    msg.message.imageMessage?.caption ||
-    msg.message.videoMessage?.caption ||
-    "";
-
-  if (!text.trim()) return;
+  const text = extractText(msg.message).trim();
+  if (!text) return;
 
   const user = getUser(sender);
 
@@ -203,84 +180,82 @@ async function handleMessage(sock, msg) {
     user.closeness = Math.min(100, user.closeness + 1);
   }
 
-  user.messages.push({
-    role: "user",
-    text: text.slice(0, 1500)
-  });
-
-  user.messages = user.messages.slice(-30);
-  user.lastSeen = new Date().toISOString();
+  user.history.push({ role: "user", text: text.slice(0, 1500) });
+  user.history = user.history.slice(-30);
 
   await sock.sendPresenceUpdate("composing", jid);
 
-  const answer = await askGemini(sender, text, isOwner);
+  const answer = await askIAN(sender, text, isOwner);
 
-  user.messages.push({
-    role: "assistant",
-    text: answer
-  });
+  user.history.push({ role: "assistant", text: answer });
+  user.history = user.history.slice(-30);
 
-  user.messages = user.messages.slice(-30);
+  await saveDB();
 
-  await saveMemory();
-
-  await sock.sendMessage(jid, {
-    text: answer
-  }, {
-    quoted: msg
-  });
-
+  await sock.sendMessage(jid, { text: answer }, { quoted: msg });
   await sock.sendPresenceUpdate("paused", jid);
 }
 
-// ======================================
-// WHATSAPP CONNECTION
-// ======================================
+function scheduleReconnect() {
+  if (stopping || reconnectTimer) return;
+
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    startBot();
+  }, 8000);
+}
 
 async function startBot() {
-  if (stopping || reconnecting) return;
-  reconnecting = true;
+  if (stopping || activeSocket) return;
 
   try {
     const { state, saveCreds } =
-      await useMultiFileAuthState(CONFIG.AUTH_DIR);
-
-    const { version } = await fetchLatestBaileysVersion();
+      await useMultiFileAuthState(CONFIG.AUTH);
 
     const sock = makeWASocket({
-      version,
       auth: state,
       logger: pino({ level: "silent" }),
-      printQRInTerminal: false,
       browser: ["IAN AI", "Chrome", "1.0.0"],
       markOnlineOnConnect: false,
       syncFullHistory: false
     });
 
-    let pairingStarted = false;
+    activeSocket = sock;
+
+    let pairingAttempted = false;
+    let closed = false;
 
     sock.ev.on("creds.update", saveCreds);
 
     sock.ev.on("connection.update", async update => {
-      const { connection, lastDisconnect } = update;
+      const { connection, qr, lastDisconnect } = update;
 
       if (
+        qr &&
         !state.creds.registered &&
-        !pairingStarted &&
-        CONFIG.BOT_NUMBER &&
-        connection === "connecting"
+        !pairingAttempted
       ) {
-        pairingStarted = true;
+        pairingAttempted = true;
 
         try {
-          await sleep(3000);
+          console.log("[PAIRING] Menyiapkan satu kode baru...");
+          await sleep(2000);
 
-          const number = CONFIG.BOT_NUMBER.replace(/\D/g, "");
+          if (closed) return;
+
+          const number = CONFIG.BOT.replace(/\D/g, "");
+          if (!number) {
+            console.log("[PAIRING] WHATSAPP_NUMBER belum diisi.");
+            return;
+          }
+
           const code = await sock.requestPairingCode(number);
 
-          console.log("\n================================");
-          console.log("IAN PAIRING CODE:", code);
-          console.log("================================\n");
+          if (!closed) {
+            console.log("================================");
+            console.log("IAN PAIRING CODE:", code);
+            console.log("================================");
+          }
         } catch (error) {
           console.error("[PAIRING ERROR]", error);
         }
@@ -288,26 +263,24 @@ async function startBot() {
 
       if (connection === "open") {
         console.log("[IAN] WhatsApp berhasil terhubung!");
-        reconnecting = false;
       }
 
       if (connection === "close") {
-        reconnecting = false;
+        closed = true;
+        activeSocket = null;
 
         const status =
           lastDisconnect?.error?.output?.statusCode;
 
         console.log("[IAN] Koneksi terputus:", status);
+        console.log("[IAN] Detail:", lastDisconnect?.error?.message);
 
         if (status === DisconnectReason.loggedOut) {
-          console.log("[IAN] Sesi logout. Pairing ulang diperlukan.");
+          console.log("[IAN] Sesi ditolak/logout. Periksa sesi sebelum pairing ulang.");
           return;
         }
 
-        if (!stopping) {
-          await sleep(5000);
-          startBot();
-        }
+        scheduleReconnect();
       }
     });
 
@@ -324,38 +297,31 @@ async function startBot() {
     });
 
   } catch (error) {
-    reconnecting = false;
+    activeSocket = null;
     console.error("[START ERROR]", error);
-
-    if (!stopping) {
-      await sleep(10000);
-      startBot();
-    }
+    scheduleReconnect();
   }
 }
 
-// ======================================
-// START
-// ======================================
-
 async function main() {
-  await loadMemory();
-
-  if (!CONFIG.GEMINI_KEY) {
-    console.log("[WARNING] GEMINI_API_KEY belum diatur.");
-  }
+  await loadDB();
 
   console.log("================================");
   console.log("          IAN AI");
   console.log("       SYSTEM STARTING");
   console.log("================================");
 
+  if (!CONFIG.API_KEY) {
+    console.log("[WARNING] GEMINI_API_KEY belum diatur.");
+  }
+
   await startBot();
 }
 
 process.on("SIGTERM", () => {
   stopping = true;
-  console.log("[IAN] Server stopping...");
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  activeSocket?.end(undefined);
 });
 
-main();
+main().catch(console.error);
