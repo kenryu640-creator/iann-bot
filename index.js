@@ -47,7 +47,87 @@ function getUser(id) {
       mood: "senang"
     };
   }
+
   return db[id];
+}
+
+function normalizeJid(jid) {
+  if (!jid || typeof jid !== "string") return "";
+  const [user, server] = jid.split("@");
+  if (!server) return jid.split(":")[0];
+
+  return `${user.split(":")[0]}@${server}`;
+}
+
+async function getJidAliases(sock, jid) {
+  const aliases = new Set();
+  const normalized = normalizeJid(jid);
+
+  if (!normalized) return aliases;
+
+  aliases.add(normalized);
+
+  const mapping = sock.signalRepository?.lidMapping;
+
+  try {
+    if (normalized.endsWith("@s.whatsapp.net")) {
+      const lid = await mapping?.getLIDForPN?.(normalized);
+      if (lid) aliases.add(normalizeJid(lid));
+    }
+
+    if (normalized.endsWith("@lid")) {
+      const pn = await mapping?.getPNForLID?.(normalized);
+      if (pn) aliases.add(normalizeJid(pn));
+    }
+  } catch (error) {
+    console.log("[IAN] Mapping ID belum tersedia.");
+  }
+
+  return aliases;
+}
+
+async function isBotJid(sock, jid) {
+  const botIds = [
+    sock.user?.id,
+    sock.user?.lid,
+    sock.user?.phoneNumber
+  ].filter(Boolean);
+
+  const botAliases = new Set();
+
+  for (const id of botIds) {
+    const aliases = await getJidAliases(sock, id);
+    for (const alias of aliases) botAliases.add(alias);
+  }
+
+  const targetAliases = await getJidAliases(sock, jid);
+
+  return [...targetAliases].some(id => botAliases.has(id));
+}
+
+async function isBotMentioned(sock, mentionedJids = []) {
+  for (const jid of mentionedJids) {
+    if (await isBotJid(sock, jid)) return true;
+  }
+
+  return false;
+}
+
+function findContextInfo(message, depth = 0) {
+  if (!message || typeof message !== "object" || depth > 8) {
+    return null;
+  }
+
+  if (message.contextInfo) return message.contextInfo;
+
+  for (const value of Object.values(message)) {
+    if (value && typeof value === "object") {
+      const result = findContextInfo(value, depth + 1);
+      if (result) return result;
+    }
+  }
+
+  return null;
 }
 
 async function askIAN(id, message, isOwner) {
@@ -137,11 +217,16 @@ function extractText(message) {
     return extractText(message.viewOnceMessage.message);
   }
 
+  if (message.viewOnceMessageV2) {
+    return extractText(message.viewOnceMessageV2.message);
+  }
+
   return (
     message.conversation ||
     message.extendedTextMessage?.text ||
     message.imageMessage?.caption ||
     message.videoMessage?.caption ||
+    message.documentMessage?.caption ||
     ""
   );
 }
@@ -150,24 +235,33 @@ async function handleMessage(sock, msg) {
   if (!msg.message || msg.key.fromMe) return;
 
   const jid = msg.key.remoteJid;
+
   if (!jid || jid === "status@broadcast") return;
 
   const group = jid.endsWith("@g.us");
-  const senderJid = group ? msg.key.participant : jid;
+
+  const senderJid = group
+    ? (msg.key.participantAlt || msg.key.participant)
+    : (msg.key.remoteJidAlt || jid);
+
   if (!senderJid) return;
 
-  const sender = senderJid.split("@")[0].split(":")[0];
-  const owner = CONFIG.OWNER.replace(/\D/g, "");
-  const isOwner = sender === owner;
+  const sender = normalizeJid(senderJid);
+  const ownerNumber = CONFIG.OWNER.replace(/\D/g, "");
 
-  const botId = sock.user.id.split(":")[0];
-  const context = msg.message.extendedTextMessage?.contextInfo;
+  const senderNumber = sender.split("@")[0];
+  const isOwner = senderNumber === ownerNumber;
 
-  const mentioned = (context?.mentionedJid || []).some(
-    x => x.split("@")[0].split(":")[0] === botId
+  const context = findContextInfo(msg.message);
+
+  const mentioned = await isBotMentioned(
+    sock,
+    context?.mentionedJid || []
   );
 
-  const replied = context?.participant?.split(":")[0] === botId;
+  const replied =
+    await isBotJid(sock, context?.participant) ||
+    await isBotJid(sock, context?.participantAlt);
 
   if (group && !mentioned && !replied) return;
 
@@ -180,19 +274,32 @@ async function handleMessage(sock, msg) {
     user.closeness = Math.min(100, user.closeness + 1);
   }
 
-  user.history.push({ role: "user", text: text.slice(0, 1500) });
+  user.history.push({
+    role: "user",
+    text: text.slice(0, 1500)
+  });
+
   user.history = user.history.slice(-30);
 
   await sock.sendPresenceUpdate("composing", jid);
 
   const answer = await askIAN(sender, text, isOwner);
 
-  user.history.push({ role: "assistant", text: answer });
+  user.history.push({
+    role: "assistant",
+    text: answer
+  });
+
   user.history = user.history.slice(-30);
 
   await saveDB();
 
-  await sock.sendMessage(jid, { text: answer }, { quoted: msg });
+  await sock.sendMessage(
+    jid,
+    { text: answer },
+    { quoted: msg }
+  );
+
   await sock.sendPresenceUpdate("paused", jid);
 }
 
@@ -244,6 +351,7 @@ async function startBot() {
           if (closed) return;
 
           const number = CONFIG.BOT.replace(/\D/g, "");
+
           if (!number) {
             console.log("[PAIRING] WHATSAPP_NUMBER belum diisi.");
             return;
@@ -320,7 +428,9 @@ async function main() {
 
 process.on("SIGTERM", () => {
   stopping = true;
+
   if (reconnectTimer) clearTimeout(reconnectTimer);
+
   activeSocket?.end(undefined);
 });
 
