@@ -10,7 +10,9 @@ import fs from 'node:fs';
 const AUTH_DIR = process.env.AUTH_DIR || './auth_info';
 const WHATSAPP_NUMBER = (process.env.WHATSAPP_NUMBER || '').replace(/\D/g, '');
 
+let reconnectTimer;
 let isConnecting = false;
+let pairingRequested = false;
 
 async function startBot() {
   if (isConnecting) return;
@@ -35,12 +37,14 @@ async function startBot() {
 
     sock.ev.on('creds.update', saveCreds);
 
-    let pairingRequested = false;
-
     sock.ev.on('connection.update', async (update) => {
       const { connection, lastDisconnect, qr } = update;
 
-      if (qr && !state.creds.registered && !pairingRequested) {
+      if (
+        qr &&
+        !state.creds.registered &&
+        !pairingRequested
+      ) {
         pairingRequested = true;
 
         if (!WHATSAPP_NUMBER) {
@@ -54,17 +58,18 @@ async function startBot() {
           );
 
           console.log('==============================');
-          console.log('KODE PAIRING WHATSAPP:', code);
-          console.log('Masukkan di Perangkat Tertaut');
+          console.log('KODE PAIRING:', code);
           console.log('==============================');
         } catch (err) {
           pairingRequested = false;
-          console.error('PAIRING GAGAL:', err.message);
+          console.error('PAIRING ERROR:', err.message);
         }
       }
 
       if (connection === 'open') {
         console.log('WhatsApp berhasil terhubung!');
+        isConnecting = false;
+        pairingRequested = false;
       }
 
       if (connection === 'close') {
@@ -73,44 +78,71 @@ async function startBot() {
 
         console.log('Koneksi terputus:', status);
 
-        if (status !== DisconnectReason.loggedOut) {
-          isConnecting = false;
-          setTimeout(startBot, 5000);
-        } else {
-          console.log('Session logout. Perlu pairing ulang.');
-          isConnecting = false;
+        isConnecting = false;
+
+        if (status === DisconnectReason.loggedOut) {
+          console.log('Session logout. Pairing ulang diperlukan.');
+          return;
         }
+
+        if (reconnectTimer) clearTimeout(reconnectTimer);
+
+        const delay =
+          status === DisconnectReason.restartRequired ||
+          status === 515
+            ? 1000
+            : 5000;
+
+        reconnectTimer = setTimeout(() => {
+          startBot().catch(console.error);
+        }, delay);
       }
     });
 
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
       if (type !== 'notify') return;
 
-      const msg = messages[0];
-      if (!msg?.message || msg.key.fromMe) return;
+      for (const msg of messages) {
+        if (!msg.message || msg.key.fromMe) continue;
 
-      const jid = msg.key.remoteJid;
-      if (!jid || jid.endsWith('@g.us')) return;
+        const jid = msg.key.remoteJid;
+        if (!jid || jid.endsWith('@g.us')) continue;
 
-      const text =
-        msg.message.conversation ||
-        msg.message.extendedTextMessage?.text ||
-        '';
+        const text =
+          msg.message.conversation ||
+          msg.message.extendedTextMessage?.text ||
+          '';
 
-      if (!text.trim()) return;
+        if (!text.trim()) continue;
 
-      if (text.toLowerCase() === 'ping') {
-        await sock.sendMessage(jid, {
-          text: 'Pong! Ian MultiBot aktif.'
-        });
+        if (text.toLowerCase().trim() === 'ping') {
+          await sock.sendMessage(jid, {
+            text: 'Pong! Ian MultiBot aktif.'
+          });
+        } else if (text.toLowerCase().trim() === 'menu') {
+          await sock.sendMessage(jid, {
+            text: `IAN MULTIBOT
+
+Menu:
+- ping
+- menu
+
+Bot aktif.`
+          });
+        }
       }
     });
 
   } catch (err) {
-    console.error('BOT ERROR:', err);
+    console.error('BOT ERROR:', err.message);
     isConnecting = false;
-    setTimeout(startBot, 10000);
+
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+
+    reconnectTimer = setTimeout(() => {
+      startBot().catch(console.error);
+    }, 10000);
   }
 }
 
-startBot();
+startBot().catch(console.error);
