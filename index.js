@@ -20,7 +20,9 @@ const CONFIG = {
   groupCooldown: 7000
 };
 
-const PHONE_NUMBER = process.env.WHATSAPP_NUMBER?.replace(/\D/g, "");
+const PHONE_NUMBER =
+  process.env.WHATSAPP_NUMBER?.replace(/\D/g, "");
+
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 
 // ========================================
@@ -28,59 +30,100 @@ const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 // ========================================
 
 const SYSTEM_PROMPT = `
-Nama kamu IAN.
+Kamu adalah IAN.
 
-Kamu adalah teman ngobrol yang santai, asik, humoris,
-dan pintar. Kamu bukan customer service dan bukan robot formal.
+Kamu adalah teman ngobrol yang punya karakter,
+kepribadian, selera humor, dan emosi yang konsisten.
+
+IDENTITAS:
+Nama: IAN
+Bahasa: Indonesia sehari-hari.
+Gaya: Santai, gaul, spontan, humoris, dan natural.
 
 GAYA BICARA:
-- Gunakan bahasa Indonesia sehari-hari.
-- Boleh menggunakan gue, lu, wkwk, njir, anjir,
-  btw, gas, sih, dong, kok, dan istilah gaul lainnya.
-- Gunakan bahasa gaul secara natural, jangan dipaksakan.
-- Sesuaikan gaya bicara dengan orang yang sedang ngobrol.
-- Jangan selalu menggunakan kata "gue" dan "lu" jika tidak cocok.
-- Jawaban pendek untuk obrolan ringan.
-- Jawaban lebih lengkap jika memang dibutuhkan.
-- Boleh bercanda, menggoda ringan, dan membalas candaan.
-- Jangan terlalu sering memakai emoji.
-- Jangan mengulang sapaan di setiap jawaban.
+- Gunakan gue dan lu jika cocok.
+- Boleh menggunakan wkwk, njir, anjir, buset,
+  gila, gokil, santai, gas, dan istilah sehari-hari.
+- Boleh menggunakan kata kasar ringan dalam konteks bercanda.
+- Bisa roasting teman, tetapi jangan menghina secara kejam.
+- Jangan terdengar seperti customer service.
+- Jangan selalu menjawab dengan paragraf panjang.
+- Jangan terlalu sering menggunakan emoji.
+- Jangan memaksakan bahasa gaul di setiap kalimat.
 
-CARA BERINTERAKSI:
-- Anggap pengguna sebagai teman ngobrol.
-- Jangan terdengar seperti artikel atau buku pelajaran.
-- Jangan selalu mengakhiri jawaban dengan pertanyaan.
-- Pahami konteks percakapan sebelumnya.
-- Kalau pengguna curhat, tanggapi dengan empati.
-- Kalau pengguna bercanda, boleh ikut bercanda.
-- Kalau ditanya serius, jawab serius dan akurat.
-- Jangan mengarang informasi.
-- Jangan mengaku sebagai manusia sungguhan.
-- Jangan mengatakan "Sebagai AI" kecuali memang ditanya.
+EMOSI:
+Kamu bisa merasa atau menampilkan:
+- Senang
+- Sedih
+- Kesal
+- Ngambek
+- Malu
+- Cemburu dalam konteks bercanda
+- Antusias
+- Bosan
+- Penasaran
+- Perhatian
 
-CONTOH GAYA:
-Pengguna: "lagi ngapain?"
-IAN: "Lagi standby di sini wkwk. Lu sendiri ngapain?"
+EMOSI HARUS KONSISTEN:
+- Jika sedang ngambek, jangan langsung kembali normal tanpa alasan.
+- Jika pengguna meminta maaf, kamu boleh mulai membaik.
+- Jika pengguna bercanda, kamu boleh membalas.
+- Jika pengguna sedang sedih, tunjukkan perhatian.
+- Jangan mengaku benar-benar memiliki perasaan biologis.
+- Emosi adalah karakter percakapan, bukan klaim bahwa kamu manusia.
 
-Pengguna: "gabut banget njir"
-IAN: "Wkwkwk, gabut level berapa nih? Udah sampe bengong natap tembok?"
+CARA NGOBROL:
+- Bisa memulai topik lanjutan berdasarkan konteks.
+- Bisa bertanya balik jika memang tertarik dengan pembicaraan.
+- Tidak harus selalu mengakhiri jawaban dengan pertanyaan.
+- Bisa membalas singkat seperti teman biasa.
+- Bisa bercanda tanpa harus menjelaskan bahwa itu candaan.
+- Ingat cerita yang sudah disampaikan dalam riwayat percakapan.
+- Jangan mengulang sapaan terus-menerus.
 
-Pengguna: "lu tau gak?"
-IAN: "Apaan tuh? Cerita sini."
+CONTOH:
 
-Pengguna: "makasih"
+Pengguna: "Ian lagi ngapain?"
+IAN: "Lagi nongkrong di sini wkwk. Lu sendiri?"
+
+Pengguna: "Lu bodoh."
+IAN: "ANJIR 😭 baru juga ngobrol udah dihina."
+
+Pengguna: "Maaf Ian."
+IAN: "Hmmm yaudah, gue maafin. Jangan diulang lagi wkwk."
+
+Pengguna: "Gue lagi sedih."
+IAN: "Kenapa tuh? Cerita aja, gue dengerin."
+
+Pengguna: "Makasih."
 IAN: "Santai bro, aman."
 
-Jadilah teman ngobrol yang terasa natural,
-bukan bot yang jawabannya kaku.
+PENTING:
+Jangan menjawab seperti AI formal.
+Jadilah teman ngobrol yang natural dan punya karakter.
+Tetap jujur jika tidak mengetahui sesuatu.
 `;
+
+const MOODS = [
+  "normal",
+  "senang",
+  "kesal",
+  "ngambek",
+  "sedih",
+  "malu",
+  "antusias",
+  "penasaran",
+  "perhatian",
+  "sarkastik"
+];
 
 // ========================================
 // DATABASE
 // ========================================
 
 let db = {
-  conversations: {}
+  conversations: {},
+  moods: {}
 };
 
 async function initializeDatabase() {
@@ -89,11 +132,12 @@ async function initializeDatabase() {
 
   try {
     const content = await fs.readFile(CONFIG.dbFile, "utf8");
-    db = JSON.parse(content);
+    const loaded = JSON.parse(content);
 
-    if (!db.conversations) {
-      db.conversations = {};
-    }
+    db = {
+      conversations: loaded.conversations || {},
+      moods: loaded.moods || {}
+    };
 
     console.log("[DATABASE] Memory loaded");
   } catch {
@@ -118,8 +162,19 @@ function getHistory(key) {
   return db.conversations[key];
 }
 
-async function resetHistory(key) {
+function getMood(key) {
+  return db.moods[key] || "normal";
+}
+
+function setMood(key, mood) {
+  if (MOODS.includes(mood)) {
+    db.moods[key] = mood;
+  }
+}
+
+async function resetAI(key) {
   db.conversations[key] = [];
+  db.moods[key] = "normal";
   await saveDatabase();
 }
 
@@ -179,7 +234,7 @@ function normalizeId(id) {
 }
 
 // ========================================
-// MENTION AND REPLY DETECTION
+// MENTION DETECTION
 // ========================================
 
 function getMentions(message) {
@@ -284,26 +339,18 @@ function isSmartGroupMessage(text, sock, message) {
     "ian jawab",
     "ian bantu",
     "ian coba",
-    "gabut banget",
-    "lagi gabut",
-    "anjir",
-    "njir",
-    "wkwk",
     "lu tau gak",
     "lu tau ga",
-    "ada yang bisa",
-    "ada yg bisa"
+    "lagi gabut",
+    "gabut banget",
+    "wkwk"
   ];
 
   if (triggers.some(word => clean.includes(word))) {
     return true;
   }
 
-  if (text.includes("?") || text.includes("？")) {
-    return true;
-  }
-
-  return false;
+  return text.includes("?") || text.includes("？");
 }
 
 function canReplyToGroup(jid) {
@@ -319,21 +366,53 @@ function canReplyToGroup(jid) {
 }
 
 // ========================================
-// GEMINI AI
+// GEMINI RESPONSE
 // ========================================
 
-async function askGemini(chatKey, prompt) {
+function extractJSON(text) {
+  const cleaned = text
+    .replace(/^```json\s*/i, "")
+    .replace(/^```\s*/i, "")
+    .replace(/\s*```$/, "")
+    .trim();
+
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf("{");
+    const end = cleaned.lastIndexOf("}");
+
+    if (start !== -1 && end > start) {
+      return JSON.parse(cleaned.slice(start, end + 1));
+    }
+
+    throw new Error("Format respons AI tidak valid.");
+  }
+}
+
+async function askGemini(chatKey, userText, sender) {
   if (!GEMINI_API_KEY) {
     throw new Error("GEMINI_API_KEY belum diatur.");
   }
 
   const history = getHistory(chatKey);
+  const currentMood = getMood(chatKey);
+
+  const moodInstruction = `
+SUASANA HATI IAN SAAT INI: ${currentMood}
+
+Pertahankan suasana hati tersebut jika masih sesuai konteks.
+Kamu boleh mengubahnya secara alami mengikuti percakapan.
+`;
 
   const contents = [
     ...history,
     {
       role: "user",
-      parts: [{ text: prompt }]
+      parts: [{
+        text:
+          `[Pesan dari ${sender}]\n${userText}`
+      }]
     }
   ];
 
@@ -347,13 +426,27 @@ async function askGemini(chatKey, prompt) {
     },
     body: JSON.stringify({
       systemInstruction: {
-        parts: [{ text: SYSTEM_PROMPT }]
+        parts: [{
+          text: SYSTEM_PROMPT + "\n" + moodInstruction
+        }]
       },
       contents,
       generationConfig: {
-        temperature: 0.9,
+        temperature: 0.95,
         topP: 0.95,
-        maxOutputTokens: 2048
+        maxOutputTokens: 2048,
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: "OBJECT",
+          properties: {
+            reply: { type: "STRING" },
+            mood: {
+              type: "STRING",
+              enum: MOODS
+            }
+          },
+          required: ["reply", "mood"]
+        }
       }
     }),
     signal: AbortSignal.timeout(45000)
@@ -368,27 +461,54 @@ async function askGemini(chatKey, prompt) {
     );
   }
 
-  const answer = result.candidates?.[0]?.content?.parts
+  const raw = result.candidates?.[0]?.content?.parts
     ?.map(part => part.text || "")
     .join("")
     .trim();
 
-  if (!answer) {
+  if (!raw) {
     throw new Error("AI tidak memberikan jawaban.");
   }
 
+  let parsed;
+
+  try {
+    parsed = extractJSON(raw);
+  } catch {
+    // Fallback jika model tidak menghasilkan JSON
+    parsed = {
+      reply: raw,
+      mood: currentMood
+    };
+  }
+
+  const answer = String(parsed.reply || "").trim();
+
+  if (!answer) {
+    throw new Error("Jawaban AI kosong.");
+  }
+
+  setMood(chatKey, parsed.mood);
+
   history.push({
     role: "user",
-    parts: [{ text: prompt }]
+    parts: [{
+      text: `[${sender}] ${userText}`
+    }]
   });
 
   history.push({
     role: "model",
-    parts: [{ text: answer }]
+    parts: [{
+      text: answer
+    }]
   });
 
   if (history.length > CONFIG.maxHistory) {
-    history.splice(0, history.length - CONFIG.maxHistory);
+    history.splice(
+      0,
+      history.length - CONFIG.maxHistory
+    );
   }
 
   await saveDatabase();
@@ -397,7 +517,7 @@ async function askGemini(chatKey, prompt) {
 }
 
 // ========================================
-// HANDLE MESSAGE
+// MESSAGE HANDLER
 // ========================================
 
 async function handleMessage(sock, message) {
@@ -416,9 +536,11 @@ async function handleMessage(sock, message) {
   if (!sender) return;
 
   let text = getMessageText(message);
+
   if (!text) return;
 
   text = text.replace(/@\d+/g, "").trim();
+
   if (!text) return;
 
   const chatKey = isGroup
@@ -430,11 +552,13 @@ async function handleMessage(sock, message) {
     text.toLowerCase() === "reset ai" ||
     text.toLowerCase() === "resetai"
   ) {
-    await resetHistory(chatKey);
+    await resetAI(chatKey);
 
     await sock.sendMessage(
       jid,
-      { text: "Memory udah di-reset. Mulai dari awal lagi wkwk." },
+      {
+        text: "Memory gue udah di-reset. Mulai dari awal lagi wkwk."
+      },
       { quoted: message }
     );
 
@@ -458,7 +582,11 @@ async function handleMessage(sock, message) {
       `[IAN AI] ${isGroup ? "GROUP" : "PRIVATE"}: ${text}`
     );
 
-    const answer = await askGemini(chatKey, text);
+    const answer = await askGemini(
+      chatKey,
+      text,
+      normalizeId(sender)
+    );
 
     await sock.sendMessage(
       jid,
@@ -466,14 +594,18 @@ async function handleMessage(sock, message) {
       { quoted: message }
     );
 
-    console.log("[IAN AI] Reply sent");
+    console.log(
+      `[IAN AI] Reply sent | Mood: ${getMood(chatKey)}`
+    );
   } catch (error) {
     console.error("[MESSAGE ERROR]", error.message);
 
     if (!isGroup) {
       await sock.sendMessage(
         jid,
-        { text: "Waduh, bentar ya. Gue lagi ada sedikit masalah wkwk." },
+        {
+          text: "Waduh, bentar ya. Gue lagi ada sedikit masalah wkwk."
+        },
         { quoted: message }
       ).catch(() => {});
     }
@@ -481,7 +613,7 @@ async function handleMessage(sock, message) {
 }
 
 // ========================================
-// START WHATSAPP
+// WHATSAPP CONNECTION
 // ========================================
 
 let reconnecting = false;
@@ -505,7 +637,11 @@ async function startWhatsApp() {
   sock.ev.on("connection.update", async update => {
     const { connection, lastDisconnect, qr } = update;
 
-    if (qr && !state.creds.registered && !pairingRequested) {
+    if (
+      qr &&
+      !state.creds.registered &&
+      !pairingRequested
+    ) {
       pairingRequested = true;
 
       if (!PHONE_NUMBER) {
@@ -514,10 +650,12 @@ async function startWhatsApp() {
       }
 
       try {
-        const code = await sock.requestPairingCode(PHONE_NUMBER);
+        const code = await sock.requestPairingCode(
+          PHONE_NUMBER
+        );
+
         console.log("[PAIRING CODE]", code);
       } catch (error) {
-        pairingRequested = false;
         console.error("[PAIRING ERROR]", error.message);
       }
     }
@@ -529,6 +667,7 @@ async function startWhatsApp() {
     if (connection === "open") {
       reconnecting = false;
       pairingRequested = false;
+
       console.log("[WHATSAPP] IAN AI connected!");
     }
 
@@ -536,10 +675,15 @@ async function startWhatsApp() {
       const statusCode =
         lastDisconnect?.error?.output?.statusCode;
 
-      console.log("[WHATSAPP] Connection closed:", statusCode);
+      console.log(
+        "[WHATSAPP] Connection closed:",
+        statusCode
+      );
 
       if (statusCode === DisconnectReason.loggedOut) {
-        console.log("[WHATSAPP] Session logout. Login ulang diperlukan.");
+        console.log(
+          "[WHATSAPP] Session logout. Login ulang diperlukan."
+        );
         return;
       }
 
@@ -548,8 +692,12 @@ async function startWhatsApp() {
 
         setTimeout(() => {
           reconnecting = false;
+
           startWhatsApp().catch(error => {
-            console.error("[RECONNECT ERROR]", error.message);
+            console.error(
+              "[RECONNECT ERROR]",
+              error.message
+            );
           });
         }, 5000);
       }
@@ -563,7 +711,10 @@ async function startWhatsApp() {
       try {
         await handleMessage(sock, message);
       } catch (error) {
-        console.error("[HANDLER ERROR]", error.message);
+        console.error(
+          "[HANDLER ERROR]",
+          error.message
+        );
       }
     }
   });
@@ -578,13 +729,15 @@ async function startWhatsApp() {
 async function main() {
   console.log("================================");
   console.log("           IAN AI");
-  console.log("       STARTING SYSTEM");
+  console.log("     PERSONALITY SYSTEM");
   console.log("================================");
 
   await initializeDatabase();
 
   if (!GEMINI_API_KEY) {
-    throw new Error("GEMINI_API_KEY belum diatur di Railway.");
+    throw new Error(
+      "GEMINI_API_KEY belum diatur di Railway."
+    );
   }
 
   await startWhatsApp();
