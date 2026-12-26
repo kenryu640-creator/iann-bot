@@ -30,6 +30,11 @@ let reconnecting = false;
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+function normalizeId(id) {
+  if (!id || typeof id !== "string") return "";
+  return id.split("@")[0].split(":")[0];
+}
+
 async function initialize() {
   await fs.mkdir(CONFIG.dataDir, { recursive: true });
   await fs.mkdir(CONFIG.authDir, { recursive: true });
@@ -57,8 +62,15 @@ function getConversationKey(jid, sender) {
 }
 
 function getMessageText(message) {
-  const msg = message?.message;
+  let msg = message?.message;
+
   if (!msg) return "";
+
+  msg =
+    msg.ephemeralMessage?.message ||
+    msg.viewOnceMessage?.message ||
+    msg.viewOnceMessageV2?.message ||
+    msg;
 
   return (
     msg.conversation ||
@@ -72,6 +84,46 @@ function getMessageText(message) {
   ).trim();
 }
 
+function getMessageMentions(message) {
+  let msg = message?.message;
+
+  if (!msg) return [];
+
+  msg =
+    msg.ephemeralMessage?.message ||
+    msg.viewOnceMessage?.message ||
+    msg.viewOnceMessageV2?.message ||
+    msg;
+
+  return (
+    msg.extendedTextMessage?.contextInfo?.mentionedJid ||
+    []
+  );
+}
+
+function isBotMentioned(sock, message) {
+  const botIds = [
+    sock.user?.id,
+    sock.user?.lid,
+    sock.user?.phoneNumber
+  ]
+    .map(normalizeId)
+    .filter(Boolean);
+
+  const mentions = getMessageMentions(message);
+
+  console.log("[GROUP MENTION DEBUG]", {
+    botIds,
+    mentions,
+    messageText: getMessageText(message)
+  });
+
+  return mentions.some(id => {
+    const mentionedId = normalizeId(id);
+    return botIds.includes(mentionedId);
+  });
+}
+
 async function askGemini(key, prompt) {
   if (!GEMINI_API_KEY) {
     throw new Error("GEMINI_API_KEY belum diatur di Railway");
@@ -81,10 +133,8 @@ async function askGemini(key, prompt) {
     database.conversations[key] = [];
   }
 
-  const history = database.conversations[key];
-
   const contents = [
-    ...history,
+    ...database.conversations[key],
     {
       role: "user",
       parts: [{ text: prompt }]
@@ -175,28 +225,21 @@ async function connectWhatsApp() {
         statusCode: lastDisconnect?.error?.output?.statusCode || null
       });
 
-      // PAIRING HANYA DIMULAI SETELAH QR EVENT MUNCUL
       if (
         qr &&
-        !sock.authState.creds.registered &&
+        !state.creds.registered &&
         !pairingRequested
       ) {
         pairingRequested = true;
 
         try {
           if (!PHONE_NUMBER) {
-            throw new Error(
-              "WHATSAPP_NUMBER belum diatur di Railway Variables"
-            );
+            throw new Error("WHATSAPP_NUMBER belum diatur");
           }
 
-          console.log("[PAIRING] WhatsApp siap, meminta kode...");
-
+          console.log("[PAIRING] Meminta kode...");
           const code = await sock.requestPairingCode(PHONE_NUMBER);
-
           console.log("[PAIRING] KODE:", code);
-          console.log("[PAIRING] Buka WhatsApp > Perangkat tertaut > Tautkan perangkat > Tautkan dengan nomor telepon.");
-
         } catch (error) {
           pairingRequested = false;
           console.error("[PAIRING ERROR]", error.message);
@@ -205,6 +248,7 @@ async function connectWhatsApp() {
 
       if (connection === "open") {
         console.log("[WHATSAPP] Berhasil terhubung!");
+        console.log("[WHATSAPP] Identitas bot:", sock.user);
         reconnecting = false;
       }
 
@@ -221,7 +265,6 @@ async function connectWhatsApp() {
           return;
         }
 
-        console.log("[WHATSAPP] Menghubungkan ulang...");
         await sleep(3000);
         connectWhatsApp();
       }
@@ -249,17 +292,11 @@ async function connectWhatsApp() {
           const text = getMessageText(message);
           if (!text) continue;
 
-          const botJid = sock.user?.id?.split(":")[0];
-
-          const mentionedJids =
-            message.message?.extendedTextMessage
-              ?.contextInfo?.mentionedJid || [];
-
-          const isMentioned = mentionedJids.some(
-            id => id.split("@")[0].split(":")[0] === botJid
-          );
-
-          if (isGroup && !isMentioned) continue;
+          // Grup hanya membalas jika bot benar-benar di-mention.
+          if (isGroup && !isBotMentioned(sock, message)) {
+            console.log("[GROUP] Pesan dilewati: bot tidak dikenali dalam mention.");
+            continue;
+          }
 
           const cleanedText = text
             .replace(/@\d{5,}/g, "")
