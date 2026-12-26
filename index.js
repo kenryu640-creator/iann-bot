@@ -486,12 +486,11 @@ async function handleMessage(m) {
         await sock.groupParticipantsUpdate(jid, [target], 'remove');
         return say('✅ Permintaan mengeluarkan anggota dikirim.');
       }
-      case 'qrtext': {
-        if (!input) return say(`Contoh: ${PREFIX}qrtext Halo dunia`);
-        const { default: QRCode } = await import('qrcode');
-        const qr = await QRCode.toBuffer(input);
-        return sock.sendMessage(jid, { image: qr, caption: 'QR Code berhasil dibuat.' }, { quoted: m });
-      }
+    case 'qr': {
+  const { default: QRCode } = await import('qrcode');
+  const qr = await QRCode.toBuffer('IAN BOT QR');
+  return sock.sendMessage(jid, { image: qr }, { quoted: m });
+}   
       case 'calc': {
         if (!input || input.length > 100 || !/^[0-9+\-*/().%\s^]+$/.test(input)) return say('Masukkan operasi matematika valid. Contoh: .calc 12*(5+2)');
         const result = evaluate(input);
