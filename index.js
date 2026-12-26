@@ -11,7 +11,7 @@ const CONFIG = {
   OWNER: process.env.OWNER_NUMBER || "6285716640677",
   BOT: process.env.WHATSAPP_NUMBER || "",
   API_KEY: process.env.GEMINI_API_KEY || "",
-  MODEL: process.env.GEMINI_MODEL || "gemini-2.5-flash",
+  MODEL: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
   AUTH: "./auth_info",
   DATA: "./data/ian-memory.json"
 };
