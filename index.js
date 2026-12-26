@@ -198,32 +198,76 @@ async function requireAdmin(sock, jid, sender, reply) {
   if (!await isAdmin(sock, jid, sender)) { await reply("Khusus admin grup."); return false; }
   return true;
 }
+let reconnectTimer = null;
+let reconnectDelay = 3000;
+let pairingRequested = false;
+
 async function startBot() {
   await loadDB();
   const { state, saveCreds } = await useMultiFileAuthState("./auth_info");
   const sock = makeWASocket({
-    auth: state, logger: pino({ level: "silent" }),
+    auth: state,
+    logger: pino({ level: "silent" }),
     browser: ["IAN BOT", "Chrome", "5.0.0"],
-    markOnlineOnConnect: false, syncFullHistory: false
+    markOnlineOnConnect: false,
+    syncFullHistory: false,
+    connectTimeoutMs: 60000,
+    defaultQueryTimeoutMs: 60000,
+    keepAliveIntervalMs: 25000
   });
   sock.ev.on("creds.update", saveCreds);
 
+  let pairingStartedForThisSocket = false;
+  let socketClosed = false;
+
   sock.ev.on("connection.update", async ({ connection, lastDisconnect }) => {
-    if (connection === "open") console.log("✅ IAN BOT V5 terhubung.");
-    if (connection === "close") {
+    if (connection === "open") {
+      reconnectDelay = 3000;
+      console.log("✅ IAN BOT V5 terhubung.");
+      return;
+    }
+
+    // Pairing code hanya diminta saat WebSocket sudah mulai tersambung.
+    // Jangan meminta kode berulang-ulang setiap reconnect.
+    if (connection === "connecting" && !state.creds.registered && WHATSAPP_NUMBER &&
+        !pairingStartedForThisSocket && !pairingRequested) {
+      pairingStartedForThisSocket = true;
+      pairingRequested = true;
+      try {
+        await sleep(1500);
+        if (socketClosed) return;
+        console.log("[PAIRING] Meminta kode pairing...");
+        const code = await sock.requestPairingCode(WHATSAPP_NUMBER);
+        console.log("[PAIRING] Kode pairing:", code);
+        console.log("[PAIRING] Masukkan kode ini di WhatsApp pada perangkat utama akun BOT.");
+      } catch (e) {
+        pairingRequested = false;
+        console.error("[PAIRING] Gagal meminta kode:", e?.message || e);
+      }
+    }
+
+    if (connection === "close" && !socketClosed) {
+      socketClosed = true;
       const code = lastDisconnect?.error?.output?.statusCode;
-      if (code !== DisconnectReason.loggedOut) {
-        console.log("Koneksi terputus, menyambungkan ulang...");
-        await sleep(3000); startBot().catch(console.error);
-      } else console.log("Sesi logout. Hapus auth_info lalu hubungkan ulang.");
+      const loggedOut = code === DisconnectReason.loggedOut;
+      console.error("[WHATSAPP] Koneksi ditutup. Status:", code ?? "tidak diketahui",
+        "Pesan:", lastDisconnect?.error?.message ?? "tidak ada detail");
+
+      if (loggedOut) {
+        console.error("[WHATSAPP] Sesi logout. Jangan hapus data; periksa sesi/auth_info dan lakukan pairing ulang jika diperlukan.");
+        return;
+      }
+
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      const wait = reconnectDelay;
+      reconnectDelay = Math.min(reconnectDelay * 2, 30000);
+      console.log(`[WHATSAPP] Mencoba menyambung ulang dalam ${Math.ceil(wait / 1000)} detik...`);
+      reconnectTimer = setTimeout(() => {
+        pairingRequested = false;
+        startBot().catch(err => console.error("[WHATSAPP] Restart gagal:", err));
+      }, wait);
     }
   });
-
-  if (!state.creds.registered && WHATSAPP_NUMBER) {
-    await sleep(3500);
-    try { console.log("Kode pairing:", await sock.requestPairingCode(WHATSAPP_NUMBER)); }
-    catch (e) { console.error("Pairing gagal:", e.message); }
-  }
 
   sock.ev.on("group-participants.update", async update => {
     try {
