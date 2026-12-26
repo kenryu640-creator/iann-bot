@@ -5,47 +5,67 @@ import makeWASocket, {
 } from 'baileys';
 
 import pino from 'pino';
-import readline from 'node:readline';
-import { GoogleGenerativeAI } from '@google/generative-ai';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 
-const API_KEY = process.env.GEMINI_API_KEY;
-const AUTH_DIR = './auth_info';
-
-if (!API_KEY) {
-  console.error('GEMINI_API_KEY belum diatur!');
-  process.exit(1);
-}
-
-const genAI = new GoogleGenerativeAI(API_KEY);
-
-const model = genAI.getGenerativeModel({
-  model: 'gemini-2.5-flash',
-  systemInstruction: `
-Kamu adalah Ian AI, asisten WhatsApp yang cerdas,
-ramah, santai, dan bisa membantu berbagai pertanyaan.
-Gunakan bahasa yang sesuai dengan pengguna.
-Jawab secara natural dan tidak bertele-tele.
-`
-});
+const WHATSAPP_NUMBER = (process.env.WHATSAPP_NUMBER || '').replace(/\D/g, '');
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
+const AUTH_DIR = process.env.AUTH_DIR || './auth_info';
 
 const histories = new Map();
+let reconnectTimer = null;
+let starting = false;
+let stopped = false;
 
-async function askGemini(chatId, text) {
-  if (!histories.has(chatId)) {
-    histories.set(chatId, []);
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function askGemini(chatId, prompt) {
+  if (!GEMINI_API_KEY) {
+    throw new Error('GEMINI_API_KEY belum diisi di Railway Variables.');
   }
 
-  const history = histories.get(chatId);
+  const history = histories.get(chatId) || [];
 
-  const chat = model.startChat({
-    history: history
-  });
+  const contents = [
+    ...history,
+    {
+      role: 'user',
+      parts: [{ text: prompt }]
+    }
+  ];
 
-  const result = await chat.sendMessage(text);
-  const answer = result.response.text();
+  const response = await fetch(
+    'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': GEMINI_API_KEY
+      },
+      body: JSON.stringify({
+        systemInstruction: {
+          parts: [{
+            text: 'Kamu adalah Ian AI, asisten WhatsApp yang cerdas, ramah, santai, dan membantu. Jawab dalam bahasa pengguna, terutama bahasa Indonesia. Jawab jelas dan natural.'
+          }]
+        },
+        contents
+      })
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(data?.error?.message || 'Gemini gagal merespons.');
+  }
+
+  const answer =
+    data?.candidates?.[0]?.content?.parts
+      ?.map(part => part.text || '')
+      .join('') || 'AI tidak memberikan jawaban.';
 
   history.push(
-    { role: 'user', parts: [{ text }] },
+    { role: 'user', parts: [{ text: prompt }] },
     { role: 'model', parts: [{ text: answer }] }
   );
 
@@ -53,123 +73,171 @@ async function askGemini(chatId, text) {
     history.splice(0, 2);
   }
 
+  histories.set(chatId, history);
+
   return answer;
 }
 
-const rl = readline.createInterface({
-  input: process.stdin,
-  output: process.stdout
-});
+function extractText(message) {
+  const m = message?.message || {};
 
-function askNumber() {
-  return new Promise(resolve => {
-    rl.question(
-      'Masukkan nomor WhatsApp (628xxxxxxxxxx): ',
-      resolve
-    );
-  });
+  return (
+    m.conversation ||
+    m.extendedTextMessage?.text ||
+    m.imageMessage?.caption ||
+    m.videoMessage?.caption ||
+    ''
+  ).trim();
 }
-
-let reconnecting = false;
 
 async function startBot() {
-  const { state, saveCreds } =
-    await useMultiFileAuthState(AUTH_DIR);
+  if (starting || stopped) return;
 
-  const sock = makeWASocket({
-    auth: state,
-    logger: pino({ level: 'silent' }),
-    browser: ['Ian AI', 'Chrome', '20.0.0'],
-    markOnlineOnConnect: false
-  });
+  starting = true;
 
-  sock.ev.on('creds.update', saveCreds);
+  try {
+    await fs.mkdir(AUTH_DIR, { recursive: true });
 
-  sock.ev.on('connection.update', async (update) => {
-    const { connection, lastDisconnect } = update;
+    const { state, saveCreds } =
+      await useMultiFileAuthState(AUTH_DIR);
 
-    if (connection === 'open') {
-      reconnecting = false;
-      console.log('Ian AI berhasil terhubung!');
-    }
+    const sock = makeWASocket({
+      auth: state,
+      logger: pino({ level: 'silent' }),
+      browser: ['Ian Gemini', 'Chrome', '20.0.0'],
+      markOnlineOnConnect: false,
+      syncFullHistory: false
+    });
 
-    if (connection === 'close') {
-      const code =
-        lastDisconnect?.error?.output?.statusCode;
+    sock.ev.on('creds.update', saveCreds);
 
-      console.log('Koneksi terputus:', code);
+    sock.ev.on('connection.update', async update => {
+      const { connection, lastDisconnect } = update;
 
-      if (
-        code !== DisconnectReason.loggedOut &&
-        !reconnecting
-      ) {
-        reconnecting = true;
-        setTimeout(() => {
-          startBot().catch(console.error);
-        }, 3000);
+      if (connection === 'open') {
+        console.log('IAN GEMINI BERHASIL TERHUBUNG!');
       }
-    }
-  });
 
-  if (!state.creds.registered) {
-    const phoneNumber = await askNumber();
+      if (connection === 'close') {
+        const code =
+          lastDisconnect?.error?.output?.statusCode;
 
-    const pairingCode =
-      await sock.requestPairingCode(
-        phoneNumber.replace(/\D/g, '')
-      );
-
-    console.log('\nPAIRING CODE:', pairingCode);
-    console.log('Masukkan kode di WhatsApp perangkat tertaut.');
-
-    rl.close();
-  }
-
-  sock.ev.on('messages.upsert', async ({ messages, type }) => {
-    if (type !== 'notify') return;
-
-    for (const msg of messages) {
-      try {
-        if (!msg.message) continue;
-        if (msg.key.fromMe) continue;
-
-        const chatId = msg.key.remoteJid;
-
-        if (!chatId) continue;
-        if (chatId === 'status@broadcast') continue;
-
-        const text =
-          msg.message.conversation ||
-          msg.message.extendedTextMessage?.text ||
-          '';
-
-        if (!text.trim()) continue;
-
-        console.log('Pesan masuk:', text);
-
-        await sock.sendPresenceUpdate('composing', chatId);
-
-        const answer = await askGemini(chatId, text);
-
-        await sock.sendMessage(
-          chatId,
-          { text: answer },
-          { quoted: msg }
+        console.log('Koneksi terputus:', code);
+        console.log(
+          'Detail:',
+          lastDisconnect?.error?.message || 'Tidak tersedia'
         );
 
-        await sock.sendPresenceUpdate('paused', chatId);
+        if (code === DisconnectReason.loggedOut) {
+          console.log('Session logout. Pairing ulang diperlukan.');
+          stopped = true;
+          return;
+        }
 
-      } catch (error) {
-        console.error('Error pesan:', error);
-
-        try {
-          await sock.sendMessage(msg.key.remoteJid, {
-            text: 'Maaf, Ian AI sedang mengalami gangguan. Coba lagi nanti.'
-          });
-        } catch {}
+        if (!reconnectTimer && !stopped) {
+          reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            startBot().catch(console.error);
+          }, 5000);
+        }
       }
+    });
+
+    if (!state.creds.registered) {
+      if (!WHATSAPP_NUMBER) {
+        throw new Error(
+          'WHATSAPP_NUMBER belum diisi di Railway Variables.'
+        );
+      }
+
+      console.log('Menunggu WebSocket siap...');
+
+      await Promise.race([
+        sock.waitForSocketOpen(),
+        sleep(20000).then(() => {
+          throw new Error('Timeout menunggu WebSocket.');
+        })
+      ]);
+
+      console.log('Meminta Pairing Code...');
+
+      const code = await sock.requestPairingCode(
+        WHATSAPP_NUMBER
+      );
+
+      console.log('==============================');
+      console.log('IAN GEMINI PAIRING CODE:', code);
+      console.log('==============================');
+      console.log(
+        'WhatsApp > Perangkat tertaut > Tautkan dengan nomor telepon'
+      );
     }
-  });
+
+    sock.ev.on('messages.upsert', async ({ messages, type }) => {
+      if (type !== 'notify') return;
+
+      for (const msg of messages) {
+        try {
+          if (!msg.message || msg.key.fromMe) continue;
+
+          const jid = msg.key.remoteJid;
+
+          if (!jid || jid === 'status@broadcast') continue;
+
+          const text = extractText(msg);
+
+          if (!text) continue;
+
+          console.log('Pesan masuk:', text);
+
+          await sock.sendPresenceUpdate('composing', jid);
+
+          const answer = await askGemini(jid, text);
+
+          await sock.sendMessage(
+            jid,
+            { text: answer },
+            { quoted: msg }
+          );
+
+          await sock.sendPresenceUpdate('paused', jid);
+
+        } catch (error) {
+          console.error('Gagal membalas pesan:', error);
+
+          try {
+            await sock.sendMessage(msg.key.remoteJid, {
+              text: 'Maaf, Ian AI sedang mengalami gangguan. Coba lagi nanti.'
+            });
+          } catch {}
+        }
+      }
+    });
+
+  } catch (error) {
+    console.error('Startup error:', error);
+
+    if (!reconnectTimer && !stopped) {
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        startBot().catch(console.error);
+      }, 10000);
+    }
+  } finally {
+    starting = false;
+  }
 }
+
+process.on('uncaughtException', error => {
+  console.error('Uncaught Exception:', error);
+});
+
+process.on('unhandledRejection', error => {
+  console.error('Unhandled Rejection:', error);
+});
+
+console.log('==============================');
+console.log('IAN GEMINI BOT');
+console.log('==============================');
 
 startBot().catch(console.error);
