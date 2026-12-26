@@ -1,139 +1,266 @@
 
-import * as baileys from '@whiskeysockets/baileys';
-
-const makeWASocket =
-  baileys.default?.default ||
-  baileys.default ||
-  baileys.makeWASocket;
-
-const {
+import makeWASocket, {
+  DisconnectReason,
   useMultiFileAuthState,
-  DisconnectReason
-} = baileys;
+  fetchLatestWaWebVersion
+} from '@whiskeysockets/baileys';
 
 import pino from 'pino';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
+// ========================================
+// IAN AI CONFIGURATION
+// ========================================
+
 const AUTH_DIR = process.env.AUTH_DIR || './auth_info';
 const DATA_DIR = process.env.DATA_DIR || './data';
-const WHATSAPP_NUMBER = (process.env.WHATSAPP_NUMBER || '').replace(/\D/g, '');
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
+
+const WHATSAPP_NUMBER =
+  (process.env.WHATSAPP_NUMBER || '').replace(/\D/g, '');
+
+const GEMINI_API_KEY =
+  process.env.GEMINI_API_KEY || '';
+
+const GEMINI_MODEL =
+  process.env.GEMINI_MODEL || 'gemini-2.5-flash';
 
 const DB_FILE = path.join(DATA_DIR, 'ian-ai-data.json');
+
 const logger = pino({ level: 'silent' });
 
-let sock;
-let reconnectTimer = null;
+const SYSTEM_PROMPT = `
+Kamu adalah IAN AI, asisten kecerdasan buatan
+yang pintar, ramah, natural, dan komunikatif.
+
+Tugasmu:
+- Menjawab semua pertanyaan pengguna.
+- Memahami bahasa Indonesia dan Inggris.
+- Membantu coding dan pemrograman.
+- Membantu matematika dan teknologi.
+- Membantu menulis dan menerjemahkan.
+- Menjelaskan berbagai pengetahuan.
+- Membantu menganalisis masalah.
+- Menjadi teman diskusi yang menyenangkan.
+
+Aturan:
+1. Jawab sesuai bahasa pengguna.
+2. Berikan jawaban yang jelas dan akurat.
+3. Jangan mengarang informasi.
+4. Jika tidak tahu, katakan dengan jujur.
+5. Gunakan format yang mudah dibaca.
+6. Jangan mengulang salam pada setiap jawaban.
+7. Ingat konteks percakapan sebelumnya.
+8. Jangan mengaku memiliki kemampuan yang tidak dimiliki.
+9. Utamakan jawaban yang bermanfaat.
+10. Jangan menyebut dirimu ChatGPT.
+Nama kamu adalah IAN AI.
+`;
+
+// ========================================
+// GLOBAL STATE
+// ========================================
+
+let sock = null;
 let starting = false;
+let reconnectTimer = null;
+let pairingTimer = null;
+let reconnectAttempts = 0;
+let connectionGeneration = 0;
+
+const processedMessages = new Set();
 
 const db = {
   users: {},
-  groups: {},
-  settings: { antiLink: false }
+  settings: {
+    groupMentionOnly: true
+  }
 };
+
+// ========================================
+// DATABASE
+// ========================================
 
 async function loadDB() {
   await fs.mkdir(DATA_DIR, { recursive: true });
 
   try {
-    const saved = JSON.parse(await fs.readFile(DB_FILE, 'utf8'));
-    Object.assign(db, saved);
+    const saved = JSON.parse(
+      await fs.readFile(DB_FILE, 'utf8')
+    );
+
+    db.users = saved.users || {};
+    db.settings = {
+      ...db.settings,
+      ...(saved.settings || {})
+    };
+
+    console.log('Database berhasil dimuat.');
   } catch {
     await saveDB();
+    console.log('Database baru dibuat.');
   }
 }
 
 async function saveDB() {
-  await fs.writeFile(DB_FILE, JSON.stringify(db, null, 2));
+  await fs.mkdir(DATA_DIR, { recursive: true });
+
+  const temporaryFile = DB_FILE + '.tmp';
+
+  await fs.writeFile(
+    temporaryFile,
+    JSON.stringify(db, null, 2)
+  );
+
+  await fs.rename(temporaryFile, DB_FILE);
 }
 
 function getUser(jid) {
   if (!db.users[jid]) {
     db.users[jid] = {
       history: [],
-      balance: 100,
-      level: 1,
-      xp: 0,
-      lastDaily: 0
+      createdAt: Date.now()
     };
   }
 
   return db.users[jid];
 }
 
-function getGroup(jid) {
-  if (!db.groups[jid]) {
-    db.groups[jid] = { antiLink: false };
+// ========================================
+// MESSAGE UTILITIES
+// ========================================
+
+function unwrapMessage(message) {
+  let content = message?.message || {};
+
+  for (let i = 0; i < 5; i++) {
+    const wrapped =
+      content.ephemeralMessage?.message ||
+      content.viewOnceMessage?.message ||
+      content.viewOnceMessageV2?.message ||
+      content.documentWithCaptionMessage?.message;
+
+    if (!wrapped) break;
+
+    content = wrapped;
   }
 
-  return db.groups[jid];
+  return content;
 }
 
 function getText(message) {
-  const m = message.message || {};
+  const content = unwrapMessage(message);
 
   return (
-    m.conversation ||
-    m.extendedTextMessage?.text ||
-    m.imageMessage?.caption ||
-    m.videoMessage?.caption ||
-    m.documentMessage?.caption ||
+    content.conversation ||
+    content.extendedTextMessage?.text ||
+    content.imageMessage?.caption ||
+    content.videoMessage?.caption ||
+    content.documentMessage?.caption ||
     ''
   ).trim();
 }
 
 function getSender(message) {
-  return message.key.participant || message.key.remoteJid;
+  return (
+    message.key.participant ||
+    message.key.remoteJid
+  );
 }
 
-function getQuoted(message) {
-  return message.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
+function normalizeJid(jid) {
+  return String(jid || '')
+    .split(':')[0]
+    .split('@')[0];
 }
+
+function isGroup(jid) {
+  return jid.endsWith('@g.us');
+}
+
+function isBotMentioned(message) {
+  const mentions =
+    unwrapMessage(message)
+      .extendedTextMessage
+      ?.contextInfo
+      ?.mentionedJid || [];
+
+  const botNumber = normalizeJid(sock?.user?.id);
+
+  return mentions.some(
+    jid => normalizeJid(jid) === botNumber
+  );
+}
+
+// ========================================
+// WHATSAPP REPLY
+// ========================================
 
 async function reply(jid, text, quoted) {
   if (!sock || !text) return;
 
-  const safeText = String(text).slice(0, 4000);
+  const currentSocket = sock;
 
-  await sock.sendMessage(
+  await currentSocket.sendMessage(
     jid,
-    { text: safeText },
+    {
+      text: String(text).slice(0, 12000)
+    },
     quoted ? { quoted } : {}
   );
 }
 
-async function askAI(jid, prompt) {
+// ========================================
+// GEMINI AI
+// ========================================
+
+async function askAI(userJid, prompt) {
   if (!GEMINI_API_KEY) {
-    return 'API Gemini belum dipasang. Tambahkan GEMINI_API_KEY di Railway Variables.';
+    return 'IAN AI belum dikonfigurasi. Tambahkan GEMINI_API_KEY di Railway Variables.';
   }
 
-  const user = getUser(jid);
+  const user = getUser(userJid);
+
+  const previousHistory = [...user.history];
 
   user.history.push({
     role: 'user',
     parts: [{ text: prompt }]
   });
 
-  user.history = user.history.slice(-20);
+  // Maksimal 30 pesan dalam konteks.
+  user.history = user.history.slice(-30);
+
+  const controller = new AbortController();
+
+  const timeout = setTimeout(
+    () => controller.abort(),
+    60000
+  );
 
   try {
     const response = await fetch(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=' +
-      GEMINI_API_KEY,
+      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': GEMINI_API_KEY
+        },
+        signal: controller.signal,
         body: JSON.stringify({
           systemInstruction: {
-            parts: [{
-              text: 'Kamu adalah Ian AI, asisten WhatsApp yang ramah, pintar, dan menjawab dalam bahasa pengguna.'
-            }]
+            parts: [
+              { text: SYSTEM_PROMPT }
+            ]
           },
+
           contents: user.history,
+
           generationConfig: {
             temperature: 0.7,
-            maxOutputTokens: 1000
+            maxOutputTokens: 2048,
+            topP: 0.95
           }
         })
       }
@@ -142,474 +269,476 @@ async function askAI(jid, prompt) {
     const data = await response.json();
 
     if (!response.ok) {
-      console.error('Gemini API error:', data.error?.message);
-      user.history.pop();
-      return 'AI sedang bermasalah. Coba lagi nanti.';
+      console.error(
+        'Gemini API error:',
+        data.error?.message || response.status
+      );
+
+      user.history = previousHistory;
+
+      if (response.status === 429) {
+        return 'IAN AI sedang menerima terlalu banyak permintaan. Coba beberapa saat lagi.';
+      }
+
+      return 'Maaf, IAN AI sedang mengalami gangguan. Silakan coba lagi.';
     }
 
     const answer =
-      data.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') ||
-      'Aku belum bisa menjawab pertanyaan itu.';
+      data.candidates?.[0]?.content?.parts
+        ?.map(part => part.text || '')
+        .join('')
+        .trim();
+
+    if (!answer) {
+      user.history = previousHistory;
+
+      return 'Maaf, IAN AI belum bisa menghasilkan jawaban. Coba tanyakan kembali.';
+    }
 
     user.history.push({
       role: 'model',
       parts: [{ text: answer }]
     });
 
-    user.history = user.history.slice(-20);
+    user.history = user.history.slice(-30);
 
     await saveDB();
 
     return answer;
+
   } catch (error) {
-    console.error('AI error:', error.message);
-    user.history.pop();
-    return 'Gagal menghubungi AI. Periksa koneksi Railway.';
-  }
-}
+    user.history = previousHistory;
 
-const MENU = `
-╭━━━〔 IAN AI MULTIBOT 〕━━━
-│
-│ 🤖 AI
-│ • ian <pertanyaan>
-│ • reset ai
-│
-│ ⚙️ TOOLS
-│ • ping
-│ • menu
-│ • math <soal>
-│
-│ 👤 PROFIL
-│ • profile
-│ • daily
-│ • leaderboard
-│
-│ 🎮 GAME
-│ • tebakangka
-│ • suit <batu/gunting/kertas>
-│
-│ 👥 GRUP
-│ • tagall
-│ • hidetag <teks>
-│ • groupinfo
-│ • kick @user
-│ • promote @user
-│ • demote @user
-│ • open
-│ • close
-│ • antilink on/off
-│
-╰━━━━━━━━━━━━━━━━━━━━━━━
-`;
-
-function getLevel(xp) {
-  return Math.floor(xp / 100) + 1;
-}
-
-function addXP(user, amount = 10) {
-  user.xp += amount;
-
-  const oldLevel = user.level;
-  user.level = getLevel(user.xp);
-
-  if (user.level > oldLevel) {
-    user.balance += 50;
-  }
-}
-
-function isLink(text) {
-  return /https?:\/\/|www\./i.test(text);
-}
-
-async function isAdmin(jid, sender) {
-  try {
-    const metadata = await sock.groupMetadata(jid);
-
-    const member = metadata.participants.find(
-      p => p.id === sender || p.id.split(':')[0] === sender.split(':')[0]
+    console.error(
+      'AI request error:',
+      error.message
     );
 
-    return Boolean(member?.admin);
-  } catch {
-    return false;
+    if (error.name === 'AbortError') {
+      return 'Permintaan terlalu lama. Silakan coba kembali.';
+    }
+
+    return 'IAN AI gagal menghubungi server AI. Periksa koneksi.';
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
-async function handleCommand(message, text) {
+// ========================================
+// RESET CONVERSATION
+// ========================================
+
+async function resetAI(jid) {
+  const user = getUser(jid);
+
+  user.history = [];
+
+  await saveDB();
+
+  return 'Percakapan berhasil direset. Kita mulai dari awal! 🤖';
+}
+
+// ========================================
+// MESSAGE HANDLER
+// ========================================
+
+async function handleMessage(message) {
   const jid = message.key.remoteJid;
+
+  if (!jid) return;
+  if (message.key.fromMe) return;
+  if (jid === 'status@broadcast') return;
+
+  const group = isGroup(jid);
+
+  // Grup hanya dijawab jika bot di-mention.
+  if (group && !isBotMentioned(message)) {
+    return;
+  }
+
+  const text = getText(message);
+
+  if (!text) return;
+
   const sender = getSender(message);
-  const isGroup = jid.endsWith('@g.us');
 
-  const user = getUser(sender);
-  const group = isGroup ? getGroup(jid) : null;
+  // Identitas percakapan dipisahkan per pengguna.
+  const userJid = group
+    ? `${jid}:${sender}`
+    : sender;
 
-  const lower = text.toLowerCase();
-  const parts = text.split(' ');
-  const command = parts[0].toLowerCase();
-  const args = parts.slice(1).join(' ');
+  const lower = text.toLowerCase().trim();
 
-  if (isGroup && group.antiLink && isLink(text)) {
-    if (await isAdmin(jid, sender)) return;
-    await reply(jid, 'Link terdeteksi. Jangan kirim link di grup ini.', message);
-    return;
-  }
+  // Reset riwayat AI.
+  if (
+    lower === 'reset ai' ||
+    lower === 'reset percakapan'
+  ) {
+    const result = await resetAI(userJid);
 
-  if (command === 'menu') {
-    await reply(jid, MENU, message);
-    return;
-  }
-
-  if (command === 'ping') {
-    await reply(jid, 'Pong! 🏓 Ian AI Multibot aktif.', message);
-    return;
-  }
-
-  if (command === 'reset' && args.toLowerCase() === 'ai') {
-    user.history = [];
-    await saveDB();
-    await reply(jid, 'Riwayat AI kamu sudah direset.', message);
-    return;
-  }
-
-  if (command === 'profile' || command === 'profil') {
-    await reply(
-      jid,
-      `👤 PROFIL\nLevel: ${user.level}\nXP: ${user.xp}\nBalance: ${user.balance}`,
-      message
-    );
-    return;
-  }
-
-  if (command === 'daily') {
-    const now = Date.now();
-    const oneDay = 24 * 60 * 60 * 1000;
-
-    if (now - user.lastDaily < oneDay) {
-      const remaining = oneDay - (now - user.lastDaily);
-      const hours = Math.ceil(remaining / 3600000);
-
-      await reply(jid, `Daily sudah diambil. Coba lagi ${hours} jam lagi.`, message);
-      return;
-    }
-
-    user.lastDaily = now;
-    user.balance += 100;
-    addXP(user, 20);
-
-    await saveDB();
-
-    await reply(jid, 'Daily berhasil! +100 balance dan +20 XP.', message);
-    return;
-  }
-
-  if (command === 'leaderboard') {
-    const list = Object.entries(db.users)
-      .sort((a, b) => b[1].xp - a[1].xp)
-      .slice(0, 10);
-
-    const output = list.map((u, i) =>
-      `${i + 1}. ${u[0].split('@')[0]} — Level ${u[1].level}, ${u[1].xp} XP`
-    ).join('\n');
-
-    await reply(jid, '🏆 LEADERBOARD\n' + (output || 'Belum ada data.'), message);
-    return;
-  }
-
-  if (command === 'tebakangka') {
-    const number = Math.floor(Math.random() * 10) + 1;
-
-    await reply(
-      jid,
-      `🎮 Tebak angka 1–10!\nJawab dengan: tebak <angka>\nAngka rahasia: ${number}`,
-      message
-    );
-
-    user.guessNumber = number;
-    await saveDB();
-    return;
-  }
-
-  if (command === 'tebak') {
-    const guess = Number(args);
-
-    if (!user.guessNumber) {
-      await reply(jid, 'Mulai dulu dengan tebakangka.', message);
-      return;
-    }
-
-    if (guess === user.guessNumber) {
-      user.balance += 50;
-      addXP(user, 20);
-      user.guessNumber = null;
-      await saveDB();
-
-      await reply(jid, 'Benar! +50 balance dan +20 XP 🎉', message);
-    } else {
-      await reply(jid, 'Belum tepat. Coba lagi!', message);
-    }
+    await reply(jid, result, message);
 
     return;
   }
 
-  if (command === 'suit') {
-    const choices = ['batu', 'gunting', 'kertas'];
-    const player = args.toLowerCase();
-    const bot = choices[Math.floor(Math.random() * choices.length)];
-
-    if (!choices.includes(player)) {
-      await reply(jid, 'Gunakan suit batu, gunting, atau kertas.', message);
-      return;
-    }
-
-    let result = 'Seri!';
-
-    if (
-      (player === 'batu' && bot === 'gunting') ||
-      (player === 'gunting' && bot === 'kertas') ||
-      (player === 'kertas' && bot === 'batu')
-    ) {
-      result = 'Kamu menang! +20 balance';
-      user.balance += 20;
-      addXP(user, 10);
-    } else if (player !== bot) {
-      result = 'Ian menang!';
-    }
-
-    await saveDB();
-    await reply(jid, `Kamu: ${player}\nIan: ${bot}\n${result}`, message);
-    return;
-  }
-
-  if (command === 'math') {
-    const expression = args;
-
-    if (!/^[0-9+\-*/().%\s]+$/.test(expression)) {
-      await reply(jid, 'Kalkulator hanya menerima angka dan operasi matematika dasar.', message);
-      return;
-    }
-
-    try {
-      const result = Function('"use strict"; return (' + expression + ')')();
-
-      if (!Number.isFinite(result)) {
-        throw new Error('Invalid result');
-      }
-
-      await reply(jid, `Hasil: ${result}`, message);
-    } catch {
-      await reply(jid, 'Perhitungan tidak valid.', message);
-    }
-
-    return;
-  }
-
-  if (isGroup) {
-    const admin = await isAdmin(jid, sender);
-
-    if (command === 'groupinfo') {
-      const metadata = await sock.groupMetadata(jid);
-
-      await reply(
-        jid,
-        `Nama grup: ${metadata.subject}\nAnggota: ${metadata.participants.length}`,
-        message
-      );
-
-      return;
-    }
-
-    if (command === 'tagall' || command === 'hidetag') {
-      if (!admin) {
-        await reply(jid, 'Perintah ini hanya untuk admin grup.', message);
-        return;
-      }
-
-      const metadata = await sock.groupMetadata(jid);
-      const mentions = metadata.participants.map(p => p.id);
-
-      await sock.sendMessage(jid, {
-        text: command === 'tagall'
-          ? `📢 TAG ALL\n${args || 'Perhatian semua anggota!'}`
-          : args || ' ',
-        mentions
-      });
-
-      return;
-    }
-
-    if (['kick', 'promote', 'demote'].includes(command)) {
-      if (!admin) {
-        await reply(jid, 'Perintah ini hanya untuk admin grup.', message);
-        return;
-      }
-
-      const mentions = getQuoted(message);
-
-      if (!mentions.length) {
-        await reply(jid, `Tag anggota yang ingin ${command}.`, message);
-        return;
-      }
-
-      const action = command === 'kick'
-        ? 'remove'
-        : command === 'promote'
-          ? 'promote'
-          : 'demote';
-
-      await sock.groupParticipantsUpdate(jid, mentions, action);
-      await reply(jid, 'Perintah berhasil diproses.', message);
-      return;
-    }
-
-    if (command === 'open' || command === 'close') {
-      if (!admin) {
-        await reply(jid, 'Perintah ini hanya untuk admin grup.', message);
-        return;
-      }
-
-      await sock.groupSettingUpdate(
-        jid,
-        command === 'open' ? 'not_announcement' : 'announcement'
-      );
-
-      await reply(jid, 'Pengaturan grup diperbarui.', message);
-      return;
-    }
-
-    if (command === 'antilink') {
-      if (!admin) {
-        await reply(jid, 'Perintah ini hanya untuk admin grup.', message);
-        return;
-      }
-
-      if (args === 'on') group.antiLink = true;
-      if (args === 'off') group.antiLink = false;
-
-      await saveDB();
-
-      await reply(jid, `Antilink: ${group.antiLink ? 'ON' : 'OFF'}`, message);
-      return;
-    }
-  }
-
-  const mentioned = message.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
-  const botJid = sock.user?.id;
-
-  const isBotMentioned = mentioned.some(
-    id => id.split('@')[0] === botJid?.split('@')[0]
+  console.log(
+    `[IAN AI] ${group ? 'GROUP' : 'PRIVATE'} ${sender}: ${text.slice(0, 100)}`
   );
 
-  const shouldAI = !isGroup ||
-    lower.startsWith('ian ') ||
-    isBotMentioned;
+  await reply(
+    jid,
+    '🤖 IAN AI sedang berpikir...',
+    message
+  );
 
-  if (shouldAI) {
-    const prompt = isGroup
-      ? text.replace(/^ian\s+/i, '').trim()
-      : text;
+  const answer = await askAI(userJid, text);
 
-    if (!prompt) return;
-
-    await reply(jid, '⏳ Ian sedang berpikir...', message);
-
-    const answer = await askAI(sender, prompt);
-
-    addXP(user, 5);
-    await saveDB();
-
-    await reply(jid, answer, message);
-  }
+  await reply(jid, answer, message);
 }
 
-async function startBot() {
-  if (starting) return;
-  starting = true;
+// ========================================
+// MESSAGE EVENTS
+// ========================================
 
-  try {
-    await fs.mkdir(AUTH_DIR, { recursive: true });
-
-    const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-
-    sock = makeWASocket({
-      auth: state,
-      logger,
-      printQRInTerminal: false,
-      browser: ['Ian AI Multibot', 'Chrome', '1.0.0'],
-      syncFullHistory: false
-    });
-
-    sock.ev.on('creds.update', saveCreds);
-
-    sock.ev.on('connection.update', async update => {
-      const { connection, lastDisconnect } = update;
-
-      if (connection === 'open') {
-        console.log('IAN AI MULTIBOT TERHUBUNG');
-        starting = false;
-      }
-
-      if (connection === 'close') {
-        starting = false;
-
-        const code = lastDisconnect?.error?.output?.statusCode;
-
-        console.log('WhatsApp disconnect:', code);
-
-        if (code === DisconnectReason.loggedOut) {
-          console.log('Sesi logout. Hapus auth hanya jika ingin menautkan ulang.');
-          return;
-        }
-
-        if (!reconnectTimer) {
-          reconnectTimer = setTimeout(() => {
-            reconnectTimer = null;
-            startBot();
-          }, 5000);
-        }
-      }
-    });
-
-    sock.ev.on('messages.upsert', async ({ messages, type }) => {
+function registerMessageEvents(socket) {
+  socket.ev.on(
+    'messages.upsert',
+    async ({ messages, type }) => {
       if (type !== 'notify') return;
 
       for (const message of messages) {
         try {
-          if (!message.message || message.key.fromMe) continue;
+          const messageId = message.key.id;
 
-          const text = getText(message);
+          if (!messageId) continue;
 
-          if (!text) continue;
+          if (processedMessages.has(messageId)) {
+            continue;
+          }
 
-          await handleCommand(message, text);
+          processedMessages.add(messageId);
+
+          if (processedMessages.size > 2000) {
+            processedMessages.clear();
+          }
+
+          await handleMessage(message);
+
         } catch (error) {
-          console.error('Message error:', error.message);
+          console.error(
+            'Message handler error:',
+            error.message
+          );
         }
       }
+    }
+  );
+}
+
+// ========================================
+// CONNECTION VERSION RESOLVER
+// ========================================
+
+async function getWhatsAppVersion() {
+  console.log(
+    '[IAN AI] Mengambil versi WhatsApp Web...'
+  );
+
+  const result = await fetchLatestWaWebVersion();
+
+  if (
+    !result ||
+    !result.isLatest ||
+    !Array.isArray(result.version) ||
+    result.version.length !== 3
+  ) {
+    throw new Error(
+      'Versi WhatsApp Web live tidak berhasil diperoleh. Tidak menggunakan versi lama secara diam-diam.'
+    );
+  }
+
+  console.log(
+    '[IAN AI] WhatsApp Web version:',
+    result.version.join('.')
+  );
+
+  return result.version;
+}
+
+// ========================================
+// PAIRING CODE
+// ========================================
+
+function schedulePairing(socket, generation, state) {
+  if (state.creds.registered) {
+    console.log(
+      '[IAN AI] Sesi WhatsApp sudah terdaftar.'
+    );
+
+    return;
+  }
+
+  if (!WHATSAPP_NUMBER) {
+    console.log(
+      '[IAN AI] Tambahkan WHATSAPP_NUMBER di Railway Variables.'
+    );
+
+    return;
+  }
+
+  clearTimeout(pairingTimer);
+
+  pairingTimer = setTimeout(async () => {
+    if (
+      sock !== socket ||
+      generation !== connectionGeneration ||
+      !socket.ws ||
+      socket.ws.readyState !== 1
+    ) {
+      return;
+    }
+
+    try {
+      const code = await socket.requestPairingCode(
+        WHATSAPP_NUMBER
+      );
+
+      console.log('==============================');
+      console.log('IAN AI PAIRING CODE:', code);
+      console.log('==============================');
+
+    } catch (error) {
+      console.error(
+        '[IAN AI] Pairing error:',
+        error.message
+      );
+    }
+  }, 5000);
+}
+
+// ========================================
+// RECONNECT
+// ========================================
+
+function scheduleReconnect() {
+  if (reconnectTimer) return;
+
+  reconnectAttempts++;
+
+  const delay = Math.min(
+    5000 * Math.pow(2, reconnectAttempts - 1),
+    60000
+  );
+
+  console.log(
+    `[IAN AI] Reconnect dalam ${Math.round(delay / 1000)} detik.`
+  );
+
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+
+    startBot();
+  }, delay);
+}
+
+// ========================================
+// START BOT
+// ========================================
+
+async function startBot() {
+  if (starting) return;
+
+  starting = true;
+
+  const generation = ++connectionGeneration;
+
+  try {
+    await fs.mkdir(AUTH_DIR, {
+      recursive: true
     });
 
-    if (!state.creds.registered && WHATSAPP_NUMBER) {
-      setTimeout(async () => {
-        try {
-          const code = await sock.requestPairingCode(WHATSAPP_NUMBER);
-          console.log('PAIRING CODE:', code);
-        } catch (error) {
-          console.error('Pairing error:', error.message);
+    const { state, saveCreds } =
+      await useMultiFileAuthState(AUTH_DIR);
+
+    const version = await getWhatsAppVersion();
+
+    const socket = makeWASocket({
+      version,
+
+      auth: state,
+
+      logger,
+
+      browser: [
+        'IAN AI',
+        'Chrome',
+        '1.0.0'
+      ],
+
+      syncFullHistory: false,
+
+      markOnlineOnConnect: false,
+
+      connectTimeoutMs: 60000,
+
+      defaultQueryTimeoutMs: 60000,
+
+      keepAliveIntervalMs: 30000,
+
+      retryRequestDelayMs: 2000,
+
+      emitOwnEvents: false
+    });
+
+    sock = socket;
+
+    socket.ev.on(
+      'creds.update',
+      saveCreds
+    );
+
+    registerMessageEvents(socket);
+
+    socket.ev.on(
+      'connection.update',
+      async update => {
+        const {
+          connection,
+          lastDisconnect
+        } = update;
+
+        if (
+          generation !== connectionGeneration ||
+          sock !== socket
+        ) {
+          return;
         }
-      }, 3000);
-    }
+
+        if (connection === 'connecting') {
+          console.log(
+            '[IAN AI] Menghubungkan ke WhatsApp...'
+          );
+        }
+
+        if (connection === 'open') {
+          starting = false;
+          reconnectAttempts = 0;
+
+          clearTimeout(pairingTimer);
+
+          console.log('==============================');
+          console.log('IAN AI BERHASIL TERHUBUNG');
+          console.log('Nomor:', socket.user?.id);
+          console.log('Mode: AI AUTOMATIC');
+          console.log('==============================');
+        }
+
+        if (connection === 'close') {
+          starting = false;
+
+          clearTimeout(pairingTimer);
+
+          const error =
+            lastDisconnect?.error;
+
+          const code =
+            error?.output?.statusCode;
+
+          console.error(
+            '[IAN AI] WhatsApp disconnect:',
+            code,
+            error?.message || ''
+          );
+
+          sock = null;
+
+          if (
+            code === DisconnectReason.loggedOut
+          ) {
+            console.error(
+              '[IAN AI] Sesi logout. Perlu penautan ulang.'
+            );
+
+            return;
+          }
+
+          if (
+            code === DisconnectReason.badSession
+          ) {
+            console.error(
+              '[IAN AI] Sesi tidak valid. Periksa autentikasi.'
+            );
+
+            return;
+          }
+
+          if (code === 405) {
+            console.error(
+              '[IAN AI] WhatsApp menolak versi klien. Versi live akan diperiksa kembali saat reconnect.'
+            );
+          }
+
+          scheduleReconnect();
+        }
+      }
+    );
+
+    // Pairing hanya diminta untuk sesi yang belum terdaftar.
+    schedulePairing(socket, generation, state);
+
   } catch (error) {
     starting = false;
-    console.error('Bot startup error:', error.message);
 
-    if (!reconnectTimer) {
-      reconnectTimer = setTimeout(() => {
-        reconnectTimer = null;
-        startBot();
-      }, 10000);
-    }
+    console.error(
+      '[IAN AI] Startup error:',
+      error.message
+    );
+
+    scheduleReconnect();
   }
 }
 
-await loadDB();
-startBot();
+// ========================================
+// START APPLICATION
+// ========================================
+
+async function main() {
+  console.log('==============================');
+  console.log('       IAN AI STARTING');
+  console.log('==============================');
+
+  if (!GEMINI_API_KEY) {
+    console.warn(
+      '[IAN AI] GEMINI_API_KEY belum dipasang.'
+    );
+  }
+
+  await loadDB();
+
+  await startBot();
+}
+
+process.on('unhandledRejection', error => {
+  console.error(
+    '[IAN AI] Unhandled rejection:',
+    error
+  );
+});
+
+process.on('uncaughtException', error => {
+  console.error(
+    '[IAN AI] Uncaught exception:',
+    error
+  );
+
+  process.exit(1);
+});
+
+main().catch(error => {
+  console.error(
+    '[IAN AI] Fatal error:',
+    error
+  );
+
+  process.exit(1);
+});
