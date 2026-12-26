@@ -48,7 +48,7 @@ const COMMANDS = [
   'tebak','suit','kuis','dice','coinflip','riddle','jawab','mafia',
   'daily','balance','bank','deposit','withdraw','transfer','leaderboard',
   'groupinfo','tagall','hidetag','admins','rules','setrules','welcome','antilink','kick',
-  'sticker','toimg','mp4audio','qrtext',
+  'sticker','toimg','mp4audio','qr',
   'calc','password','reverse','base64enc','base64dec','uuid',
   'maintenance','backupinfo','restart','help','ian'
 ];
