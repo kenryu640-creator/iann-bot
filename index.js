@@ -40,10 +40,11 @@ let db = {
 };
 
 let reconnectTimer = null;
-let reconnectDelay = 3000;
+let reconnectDelay = 5000;
 let pairingRequested = false;
 let starting = false;
 let activeSocket = null;
+let permanentlyDisconnected = false;
 
 const logger = pino({ level: "silent" });
 
