@@ -13,9 +13,13 @@ const WHATSAPP_NUMBER = (process.env.WHATSAPP_NUMBER || '').replace(/\D/g, '');
 let reconnectTimer;
 let isConnecting = false;
 let pairingRequested = false;
+let reconnectAttempts = 0;
+
+const logger = pino({ level: 'silent' });
 
 async function startBot() {
   if (isConnecting) return;
+
   isConnecting = true;
 
   try {
@@ -25,10 +29,11 @@ async function startBot() {
       await useMultiFileAuthState(AUTH_DIR);
 
     const sock = makeWASocket({
+      version: [2, 3000, 1033893291],
       auth: state,
-      logger: pino({ level: 'silent' }),
+      logger,
       printQRInTerminal: false,
-      browser: ['Ian MultiBot', 'Chrome', '120.0.0'],
+      browser: ['Ian MultiBot', 'Chrome', '145.0.0'],
       connectTimeoutMs: 60000,
       defaultQueryTimeoutMs: 60000,
       keepAliveIntervalMs: 30000,
@@ -48,7 +53,7 @@ async function startBot() {
         pairingRequested = true;
 
         if (!WHATSAPP_NUMBER) {
-          console.log('Isi WHATSAPP_NUMBER di Railway Variables.');
+          console.log('WHATSAPP_NUMBER belum diisi di Railway.');
           return;
         }
 
@@ -60,6 +65,7 @@ async function startBot() {
           console.log('==============================');
           console.log('KODE PAIRING:', code);
           console.log('==============================');
+          console.log('Masukkan kode di WhatsApp > Perangkat tertaut.');
         } catch (err) {
           pairingRequested = false;
           console.error('PAIRING ERROR:', err.message);
@@ -68,8 +74,9 @@ async function startBot() {
 
       if (connection === 'open') {
         console.log('WhatsApp berhasil terhubung!');
-        isConnecting = false;
+        reconnectAttempts = 0;
         pairingRequested = false;
+        isConnecting = false;
       }
 
       if (connection === 'close') {
@@ -77,7 +84,6 @@ async function startBot() {
           lastDisconnect?.error?.output?.statusCode;
 
         console.log('Koneksi terputus:', status);
-
         isConnecting = false;
 
         if (status === DisconnectReason.loggedOut) {
@@ -85,13 +91,21 @@ async function startBot() {
           return;
         }
 
+        if (status === 405) {
+          console.log('HTTP 405: koneksi ditolak. Menghentikan reconnect otomatis agar tidak loop.');
+          return;
+        }
+
         if (reconnectTimer) clearTimeout(reconnectTimer);
 
-        const delay =
-          status === DisconnectReason.restartRequired ||
-          status === 515
-            ? 1000
-            : 5000;
+        reconnectAttempts++;
+
+        const delay = Math.min(
+          5000 * reconnectAttempts,
+          60000
+        );
+
+        console.log(`Reconnect dalam ${delay / 1000} detik...`);
 
         reconnectTimer = setTimeout(() => {
           startBot().catch(console.error);
@@ -106,6 +120,7 @@ async function startBot() {
         if (!msg.message || msg.key.fromMe) continue;
 
         const jid = msg.key.remoteJid;
+
         if (!jid || jid.endsWith('@g.us')) continue;
 
         const text =
@@ -113,21 +128,23 @@ async function startBot() {
           msg.message.extendedTextMessage?.text ||
           '';
 
-        if (!text.trim()) continue;
+        const command = text.trim().toLowerCase();
 
-        if (text.toLowerCase().trim() === 'ping') {
+        if (command === 'ping') {
           await sock.sendMessage(jid, {
             text: 'Pong! Ian MultiBot aktif.'
           });
-        } else if (text.toLowerCase().trim() === 'menu') {
+        }
+
+        if (command === 'menu') {
           await sock.sendMessage(jid, {
             text: `IAN MULTIBOT
 
-Menu:
+Fitur:
 - ping
 - menu
 
-Bot aktif.`
+Status: Aktif`
           });
         }
       }
@@ -141,8 +158,10 @@ Bot aktif.`
 
     reconnectTimer = setTimeout(() => {
       startBot().catch(console.error);
-    }, 10000);
+    }, 15000);
   }
 }
+
+fs.mkdirSync(AUTH_DIR, { recursive: true });
 
 startBot().catch(console.error);
