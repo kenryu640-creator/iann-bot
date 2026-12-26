@@ -6,7 +6,6 @@ import makeWASocket, {
 
 import pino from "pino";
 import fs from "node:fs/promises";
-import path from "node:path";
 
 const CONFIG = {
   authDir: "./auth_info",
@@ -155,7 +154,6 @@ async function connectWhatsApp() {
     const sock = makeWASocket({
       auth: state,
       logger: pino({ level: "silent" }),
-      printQRInTerminal: false,
       browser: ["IAN AI", "Chrome", "20.0.0"],
       connectTimeoutMs: 60000,
       defaultQueryTimeoutMs: 60000,
@@ -173,11 +171,13 @@ async function connectWhatsApp() {
       console.log("[CONNECTION]", {
         connection: connection || null,
         hasQR: !!qr,
-        error: lastDisconnect?.error?.message || null
+        error: lastDisconnect?.error?.message || null,
+        statusCode: lastDisconnect?.error?.output?.statusCode || null
       });
 
+      // PAIRING HANYA DIMULAI SETELAH QR EVENT MUNCUL
       if (
-        (connection === "connecting" || qr) &&
+        qr &&
         !sock.authState.creds.registered &&
         !pairingRequested
       ) {
@@ -190,11 +190,13 @@ async function connectWhatsApp() {
             );
           }
 
-          console.log("[PAIRING] Meminta kode...");
-          await sleep(2500);
+          console.log("[PAIRING] WhatsApp siap, meminta kode...");
 
           const code = await sock.requestPairingCode(PHONE_NUMBER);
+
           console.log("[PAIRING] KODE:", code);
+          console.log("[PAIRING] Buka WhatsApp > Perangkat tertaut > Tautkan perangkat > Tautkan dengan nomor telepon.");
+
         } catch (error) {
           pairingRequested = false;
           console.error("[PAIRING ERROR]", error.message);
@@ -215,13 +217,11 @@ async function connectWhatsApp() {
         console.log("[WHATSAPP] Koneksi terputus:", statusCode);
 
         if (statusCode === DisconnectReason.loggedOut) {
-          console.log(
-            "[WHATSAPP] Akun logout. Perlu pairing ulang."
-          );
+          console.log("[WHATSAPP] Akun logout. Perlu pairing ulang.");
           return;
         }
 
-        console.log("[WHATSAPP] Mencoba menghubungkan ulang...");
+        console.log("[WHATSAPP] Menghubungkan ulang...");
         await sleep(3000);
         connectWhatsApp();
       }
@@ -236,10 +236,12 @@ async function connectWhatsApp() {
           if (message.key.fromMe) continue;
 
           const jid = message.key.remoteJid;
+
           if (!jid || jid === "status@broadcast") continue;
           if (jid.endsWith("@newsletter")) continue;
 
           const isGroup = jid.endsWith("@g.us");
+
           const sender = isGroup
             ? message.key.participant
             : jid;
@@ -248,6 +250,7 @@ async function connectWhatsApp() {
           if (!text) continue;
 
           const botJid = sock.user?.id?.split(":")[0];
+
           const mentionedJids =
             message.message?.extendedTextMessage
               ?.contextInfo?.mentionedJid || [];
@@ -270,9 +273,11 @@ async function connectWhatsApp() {
             delete database.conversations[key];
             await saveDatabase();
 
-            await sock.sendMessage(jid, {
-              text: "Percakapan AI berhasil direset."
-            }, { quoted: message });
+            await sock.sendMessage(
+              jid,
+              { text: "Percakapan AI berhasil direset." },
+              { quoted: message }
+            );
 
             continue;
           }
@@ -287,11 +292,11 @@ async function connectWhatsApp() {
 
           const answer = await askGemini(key, cleanedText);
 
-          await sock.sendMessage(jid, {
-            text: answer
-          }, {
-            quoted: message
-          });
+          await sock.sendMessage(
+            jid,
+            { text: answer },
+            { quoted: message }
+          );
 
           await sock.sendPresenceUpdate("paused", jid);
 
@@ -311,7 +316,8 @@ async function connectWhatsApp() {
       }
     });
 
-    console.log("[WHATSAPP] Socket dibuat.");
+    console.log("[WHATSAPP] Socket berhasil dibuat.");
+
   } catch (error) {
     reconnecting = false;
     console.error("[START ERROR]", error);
