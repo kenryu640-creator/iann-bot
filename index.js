@@ -337,41 +337,43 @@ async function startBot() {
     sock.ev.on("connection.update", async update => {
       const { connection, qr, lastDisconnect } = update;
 
-      if (
-        qr &&
-        !state.creds.registered &&
-        !pairingAttempted
-      ) {
-        pairingAttempted = true;
+      
+if (
+  qr &&
+  !state.creds.registered &&
+  !pairingAttempted
+) {
+  pairingAttempted = true;
 
-        try {
-          console.log("[PAIRING] Menyiapkan satu kode baru...");
-          await sleep(2000);
+  try {
+    console.log("[PAIRING] Menyiapkan kode pairing...");
+    await sleep(5000);
 
-          if (closed) return;
+    if (closed) return;
 
-          const number = CONFIG.BOT.replace(/\D/g, "");
+    const number = CONFIG.BOT.replace(/\D/g, "");
 
-          if (!number) {
-            console.log("[PAIRING] WHATSAPP_NUMBER belum diisi.");
-            return;
-          }
+    if (!number) {
+      console.log("[PAIRING] WHATSAPP_NUMBER belum diisi.");
+      return;
+    }
 
-          const code = await sock.requestPairingCode(number);
+    console.log("[PAIRING] Meminta kode ke WhatsApp...");
 
-          if (!closed) {
-            console.log("================================");
-            console.log("IAN PAIRING CODE:", code);
-            console.log("================================");
-          }
-        } catch (error) {
-          console.error("[PAIRING ERROR]", error);
-        }
-      }
+    const code = await sock.requestPairingCode(number);
 
-      if (connection === "open") {
-        console.log("[IAN] WhatsApp berhasil terhubung!");
-      }
+    if (!closed) {
+      console.log("================================");
+      console.log("IAN PAIRING CODE:", code);
+      console.log("================================");
+    }
+
+  } catch (error) {
+    console.error("[PAIRING ERROR]", error.message || error);
+    console.log("[PAIRING] Permintaan kode gagal. Tidak akan mengulang otomatis.");
+  }
+}
+
 
       if (connection === "close") {
         closed = true;
