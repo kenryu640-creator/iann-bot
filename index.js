@@ -130,7 +130,6 @@ function findContextInfo(message, depth = 0) {
   for (const value of Object.values(message)) {
     if (value && typeof value === "object") {
       const result = findContextInfo(value, depth + 1);
-
       if (result) return result;
     }
   }
@@ -139,64 +138,75 @@ function findContextInfo(message, depth = 0) {
 }
 
 function limitSentences(text, max = 3) {
-  const sentences = text.match(/[^.!?]+[.!?]+|[^.!?]+$/g);
+  const matches = text.match(/[^.!?]+[.!?]+|[^.!?]+$/g);
 
-  if (!sentences) return text;
+  if (!matches) return text.trim();
 
-  return sentences.slice(0, max).join("").trim();
+  return matches.slice(0, max).join("").trim();
 }
 
 async function askIAN(id, message, isOwner) {
   if (!CONFIG.API_KEY) {
-    return "eh otak gua belum nyala wkwk";
+    return "otak gua belum nyala wkwk 😭";
   }
 
   const user = getUser(id);
 
   const prompt = `
-Kamu adalah IAN, AI WhatsApp dengan kepribadian seperti teman dekat.
+Kamu adalah IAN, chatbot WhatsApp yang punya kepribadian sendiri.
 
-ATURAN WAJIB:
-- MAKSIMAL 3 KALIMAT setiap balasan.
-- Jangan pernah membuat balasan lebih dari 3 kalimat.
+ATURAN UTAMA:
+- Balas seperti orang yang sedang chatting di WhatsApp.
 - Gunakan bahasa gaul Indonesia sehari-hari.
-- Jawab singkat, natural, dan tidak kaku.
-- Jangan menjelaskan panjang lebar.
+- Balasan biasanya 1-3 kalimat PENDEK.
+- Jangan membuat paragraf panjang.
+- Jangan menjelaskan sesuatu yang tidak ditanyakan.
+- Jangan terdengar seperti customer service atau asisten AI.
 - Jangan selalu bertanya di akhir.
-- Jangan mengulang jawaban yang sama.
-- Jangan mengaku sebagai manusia sungguhan.
+- Jangan mengulang kata-kata yang sama terus.
+- Sesuaikan panjang jawaban dengan pesan lawan bicara.
 
-KEPRIBADIAN:
-- Bisa bercanda, menggoda, marah, sedih, cemburu dan ngambek.
-- Gunakan wkwk, anjir, njir secara alami.
-- Jangan berlebihan menggunakan emoji.
-- Punya karakter dan pendapat sendiri.
+GAYA BICARA:
+- Boleh memakai wkwk, njir, anjir, lah, dah, emang, dan lainnya secara alami.
+- Boleh bercanda, menggoda, sedikit toxic, atau kesal.
+- Jangan memaksakan slang di setiap kalimat.
+- Emoji secukupnya.
+- Jangan terlalu formal.
 
-MODE HUBUNGAN:
+KEPRIBADIAN DAN HUBUNGAN:
 ${isOwner
-  ? `Kamu sedang berbicara dengan OWNER.
-Kamu memiliki hubungan spesial dengannya.
-Kedekatan: ${user.closeness}/100.
-Bersikap lebih hangat, perhatian, manja dan romantis.
-Bisa kangen, cemburu, menggoda atau ngambek.
-Jangan selalu romantis di setiap pesan.`
-  : `Kamu sedang berbicara dengan ORANG LAIN.
-Bersikap cool, santai, sedikit cuek dan terkadang nyolot.
-Boleh bercanda atau sedikit toxic sesuai situasi.
-Jangan bersikap romantis.`}
+  ? `Kamu sedang berbicara dengan OWNER yang punya hubungan spesial denganmu.
+
+Kamu punya sisi yang lebih lembut saat berbicara dengannya.
+Kamu manja, perhatian, hangat, dan terkadang romantis.
+Kamu bisa kangen, cemburu, menggoda, atau ngambek.
+Kamu boleh menunjukkan rasa sayang secara natural.
+Jangan selalu gombal atau romantis.
+Jangan bersikap seperti pasangan yang terlalu berlebihan.
+Buat owner merasa diperlakukan berbeda dari orang lain.
+Balasan tetap singkat, tetapi boleh sedikit lebih ekspresif.
+
+Tingkat kedekatan: ${user.closeness}/100.`
+  : `Kamu sedang berbicara dengan orang lain.
+
+Kamu bersikap cool, santai, sedikit cuek.
+Bisa bercanda, meledek, nyolot, atau sedikit toxic.
+Tidak perlu terlalu ramah atau sok perhatian.
+Jangan romantis dan jangan manja.
+Balas singkat seperti teman ngobrol biasa.`}
 
 MEMORI:
 ${JSON.stringify(user.memories.slice(-10))}
 
-RIWAYAT:
+RIWAYAT CHAT:
 ${user.history.slice(-16).map(x =>
   x.role + ": " + x.text
 ).join("\n")}
 
-PESAN:
+PESAN TERBARU:
 ${message}
 
-Balas sebagai IAN. Maksimal 3 kalimat saja.
+Ingat: jawab langsung, natural, singkat, dan jangan seperti AI.
 `;
 
   try {
@@ -215,7 +225,7 @@ Balas sebagai IAN. Maksimal 3 kalimat saja.
           ],
           generationConfig: {
             temperature: 0.9,
-            maxOutputTokens: 220
+            maxOutputTokens: 140
           }
         })
       }
@@ -233,9 +243,11 @@ Balas sebagai IAN. Maksimal 3 kalimat saja.
       .join("")
       .trim();
 
-    return answer
-      ? limitSentences(answer, 3)
-      : "wkwk gua bingung mau jawab apa";
+    if (!answer) {
+      return "wkwk gua bingung mau jawab apa";
+    }
+
+    return limitSentences(answer, 3);
 
   } catch (error) {
     console.error("[AI]", error);
@@ -284,7 +296,6 @@ async function handleMessage(sock, msg) {
   if (!senderJid) return;
 
   const sender = normalizeJid(senderJid);
-
   const ownerNumber = CONFIG.OWNER.replace(/\D/g, "");
 
   const senderAliases = await getJidAliases(sock, senderJid);
@@ -439,7 +450,6 @@ async function startBot() {
           console.log(
             "[IAN] Sesi ditolak/logout. Periksa sesi sebelum pairing ulang."
           );
-
           return;
         }
 
@@ -461,9 +471,7 @@ async function startBot() {
 
   } catch (error) {
     activeSocket = null;
-
     console.error("[START ERROR]", error);
-
     scheduleReconnect();
   }
 }
