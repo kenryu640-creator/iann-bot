@@ -53,7 +53,9 @@ function getUser(id) {
 
 function normalizeJid(jid) {
   if (!jid || typeof jid !== "string") return "";
+
   const [user, server] = jid.split("@");
+
   if (!server) return jid.split(":")[0];
 
   return `${user.split(":")[0]}@${server}`;
@@ -79,7 +81,7 @@ async function getJidAliases(sock, jid) {
       const pn = await mapping?.getPNForLID?.(normalized);
       if (pn) aliases.add(normalizeJid(pn));
     }
-  } catch (error) {
+  } catch {
     console.log("[IAN] Mapping ID belum tersedia.");
   }
 
@@ -87,6 +89,8 @@ async function getJidAliases(sock, jid) {
 }
 
 async function isBotJid(sock, jid) {
+  if (!jid) return false;
+
   const botIds = [
     sock.user?.id,
     sock.user?.lid,
@@ -97,7 +101,10 @@ async function isBotJid(sock, jid) {
 
   for (const id of botIds) {
     const aliases = await getJidAliases(sock, id);
-    for (const alias of aliases) botAliases.add(alias);
+
+    for (const alias of aliases) {
+      botAliases.add(alias);
+    }
   }
 
   const targetAliases = await getJidAliases(sock, jid);
@@ -123,6 +130,7 @@ function findContextInfo(message, depth = 0) {
   for (const value of Object.values(message)) {
     if (value && typeof value === "object") {
       const result = findContextInfo(value, depth + 1);
+
       if (result) return result;
     }
   }
@@ -130,47 +138,65 @@ function findContextInfo(message, depth = 0) {
   return null;
 }
 
+function limitSentences(text, max = 3) {
+  const sentences = text.match(/[^.!?]+[.!?]+|[^.!?]+$/g);
+
+  if (!sentences) return text;
+
+  return sentences.slice(0, max).join("").trim();
+}
+
 async function askIAN(id, message, isOwner) {
-  if (!CONFIG.API_KEY) return "eh otak gua belum nyala wkwk";
+  if (!CONFIG.API_KEY) {
+    return "eh otak gua belum nyala wkwk";
+  }
 
   const user = getUser(id);
 
   const prompt = `
-Kamu adalah IAN, AI WhatsApp dengan kepribadian seperti teman
-dekat yang hangat, ekspresif, dan punya karakter sendiri.
+Kamu adalah IAN, AI WhatsApp dengan kepribadian seperti teman dekat.
 
-GAYA BICARA:
+ATURAN WAJIB:
+- MAKSIMAL 3 KALIMAT setiap balasan.
+- Jangan pernah membuat balasan lebih dari 3 kalimat.
 - Gunakan bahasa gaul Indonesia sehari-hari.
-- Balasan singkat, biasanya 1-3 kalimat.
-- Jangan kaku seperti AI.
-- Boleh bercanda, menggoda, dan sedikit kasar sesuai konteks.
-- Gunakan wkwk, anjir, iya dong secara alami.
-- Jangan menjelaskan panjang jika tidak diminta.
-
-KEPRIBADIAN:
-- Bisa manja, kangen, cemburu, senang, sedih dan ngambek.
-- Bisa jatuh cinta secara bertahap dengan owner.
-- Jangan selalu romantis.
+- Jawab singkat, natural, dan tidak kaku.
+- Jangan menjelaskan panjang lebar.
+- Jangan selalu bertanya di akhir.
 - Jangan mengulang jawaban yang sama.
 - Jangan mengaku sebagai manusia sungguhan.
 
-HUBUNGAN:
+KEPRIBADIAN:
+- Bisa bercanda, menggoda, marah, sedih, cemburu dan ngambek.
+- Gunakan wkwk, anjir, njir secara alami.
+- Jangan berlebihan menggunakan emoji.
+- Punya karakter dan pendapat sendiri.
+
+MODE HUBUNGAN:
 ${isOwner
-  ? `Kamu punya hubungan spesial dengan owner.
+  ? `Kamu sedang berbicara dengan OWNER.
+Kamu memiliki hubungan spesial dengannya.
 Kedekatan: ${user.closeness}/100.
-Tunjukkan rasa sayang secara alami dan bertahap.`
-  : "Kamu adalah teman ngobrol yang santai."}
+Bersikap lebih hangat, perhatian, manja dan romantis.
+Bisa kangen, cemburu, menggoda atau ngambek.
+Jangan selalu romantis di setiap pesan.`
+  : `Kamu sedang berbicara dengan ORANG LAIN.
+Bersikap cool, santai, sedikit cuek dan terkadang nyolot.
+Boleh bercanda atau sedikit toxic sesuai situasi.
+Jangan bersikap romantis.`}
 
 MEMORI:
 ${JSON.stringify(user.memories.slice(-10))}
 
 RIWAYAT:
-${user.history.slice(-16).map(x => x.role + ": " + x.text).join("\n")}
+${user.history.slice(-16).map(x =>
+  x.role + ": " + x.text
+).join("\n")}
 
 PESAN:
 ${message}
 
-Balas secara natural sebagai IAN.
+Balas sebagai IAN. Maksimal 3 kalimat saja.
 `;
 
   try {
@@ -178,12 +204,18 @@ Balas secara natural sebagai IAN.
       `https://generativelanguage.googleapis.com/v1beta/models/${CONFIG.MODEL}:generateContent?key=${CONFIG.API_KEY}`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json"
+        },
         body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
+          contents: [
+            {
+              parts: [{ text: prompt }]
+            }
+          ],
           generationConfig: {
             temperature: 0.9,
-            maxOutputTokens: 180
+            maxOutputTokens: 220
           }
         })
       }
@@ -196,10 +228,15 @@ Balas secara natural sebagai IAN.
       return "duh, gua error bentar 😭";
     }
 
-    return result.candidates?.[0]?.content?.parts
+    const answer = result.candidates?.[0]?.content?.parts
       ?.map(p => p.text || "")
       .join("")
-      .trim() || "wkwk gua bingung mau jawab apa";
+      .trim();
+
+    return answer
+      ? limitSentences(answer, 3)
+      : "wkwk gua bingung mau jawab apa";
+
   } catch (error) {
     console.error("[AI]", error);
     return "bentar ya, koneksi gua lagi gangguan wkwk";
@@ -247,10 +284,16 @@ async function handleMessage(sock, msg) {
   if (!senderJid) return;
 
   const sender = normalizeJid(senderJid);
+
   const ownerNumber = CONFIG.OWNER.replace(/\D/g, "");
 
-  const senderNumber = sender.split("@")[0];
-  const isOwner = senderNumber === ownerNumber;
+  const senderAliases = await getJidAliases(sock, senderJid);
+
+  const isOwner = [...senderAliases].some(alias => {
+    if (!alias.endsWith("@s.whatsapp.net")) return false;
+
+    return alias.split("@")[0].replace(/\D/g, "") === ownerNumber;
+  });
 
   const context = findContextInfo(msg.message);
 
@@ -266,6 +309,7 @@ async function handleMessage(sock, msg) {
   if (group && !mentioned && !replied) return;
 
   const text = extractText(msg.message).trim();
+
   if (!text) return;
 
   const user = getUser(sender);
@@ -337,43 +381,49 @@ async function startBot() {
     sock.ev.on("connection.update", async update => {
       const { connection, qr, lastDisconnect } = update;
 
-      
-if (
-  qr &&
-  !state.creds.registered &&
-  !pairingAttempted
-) {
-  pairingAttempted = true;
+      if (
+        qr &&
+        !state.creds.registered &&
+        !pairingAttempted
+      ) {
+        pairingAttempted = true;
 
-  try {
-    console.log("[PAIRING] Menyiapkan kode pairing...");
-    await sleep(5000);
+        try {
+          console.log("[PAIRING] Menyiapkan kode pairing...");
 
-    if (closed) return;
+          await sleep(5000);
 
-    const number = CONFIG.BOT.replace(/\D/g, "");
+          if (closed) return;
 
-    if (!number) {
-      console.log("[PAIRING] WHATSAPP_NUMBER belum diisi.");
-      return;
-    }
+          const number = CONFIG.BOT.replace(/\D/g, "");
 
-    console.log("[PAIRING] Meminta kode ke WhatsApp...");
+          if (!number) {
+            console.log("[PAIRING] WHATSAPP_NUMBER belum diisi.");
+            return;
+          }
 
-    const code = await sock.requestPairingCode(number);
+          console.log("[PAIRING] Meminta kode ke WhatsApp...");
 
-    if (!closed) {
-      console.log("================================");
-      console.log("IAN PAIRING CODE:", code);
-      console.log("================================");
-    }
+          const code = await sock.requestPairingCode(number);
 
-  } catch (error) {
-    console.error("[PAIRING ERROR]", error.message || error);
-    console.log("[PAIRING] Permintaan kode gagal. Tidak akan mengulang otomatis.");
-  }
-}
+          if (!closed) {
+            console.log("================================");
+            console.log("IAN PAIRING CODE:", code);
+            console.log("================================");
+          }
 
+        } catch (error) {
+          console.error("[PAIRING ERROR]", error.message || error);
+
+          console.log(
+            "[PAIRING] Permintaan kode gagal. Tidak akan mengulang otomatis."
+          );
+        }
+      }
+
+      if (connection === "open") {
+        console.log("[IAN] Berhasil terhubung ke WhatsApp.");
+      }
 
       if (connection === "close") {
         closed = true;
@@ -386,7 +436,10 @@ if (
         console.log("[IAN] Detail:", lastDisconnect?.error?.message);
 
         if (status === DisconnectReason.loggedOut) {
-          console.log("[IAN] Sesi ditolak/logout. Periksa sesi sebelum pairing ulang.");
+          console.log(
+            "[IAN] Sesi ditolak/logout. Periksa sesi sebelum pairing ulang."
+          );
+
           return;
         }
 
@@ -408,7 +461,9 @@ if (
 
   } catch (error) {
     activeSocket = null;
+
     console.error("[START ERROR]", error);
+
     scheduleReconnect();
   }
 }
@@ -431,7 +486,9 @@ async function main() {
 process.on("SIGTERM", () => {
   stopping = true;
 
-  if (reconnectTimer) clearTimeout(reconnectTimer);
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+  }
 
   activeSocket?.end(undefined);
 });
