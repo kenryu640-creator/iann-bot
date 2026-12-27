@@ -1,3 +1,4 @@
+
 import makeWASocket, {
   useMultiFileAuthState,
   DisconnectReason
@@ -14,7 +15,6 @@ const CONFIG = {
   AUTH: "./auth_info",
   DATA: "./data/ian-memory.json",
 
-  // Batas aktivitas agar IAN tidak membanjiri grup.
   GROUP_COOLDOWN: 18000,
   GROUP_REPLY_COOLDOWN: 30000,
   USER_COOLDOWN: 7000,
@@ -29,6 +29,7 @@ const CONFIG = {
 };
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
 const randomInt = (min, max) =>
   Math.floor(Math.random() * (max - min + 1)) + min;
 
@@ -51,6 +52,61 @@ const MOODS = [
   "kesal",
   "ngambek"
 ];
+
+// ==========================================
+// EMOJI SYSTEM V5
+// ==========================================
+
+const EMOJI_SYSTEM = `
+SISTEM EMOJI:
+- Gunakan emoji secara natural dan bervariasi.
+- Jangan selalu menggunakan emoji yang sama.
+- Pilih emoji berdasarkan emosi dan konteks percakapan.
+- Biasanya cukup 1-2 emoji jika memang cocok.
+- Tidak wajib menggunakan emoji di setiap pesan.
+- Sesekali boleh membalas tanpa emoji.
+
+PILIHAN EMOJI:
+
+Gemas dan imut:
+🥹 🥺 🎀 🐰 🧸
+
+Senang dan ceria:
+💗 💕 ✨ 🌷 🫶🏻 😆
+
+Malu dan salah tingkah:
+🙈 😳 🫣 💓
+
+Sayang dan perhatian:
+❤️ 💖 💞 🫂 🤍
+
+Sedih dan kecewa:
+🥲 😭 💔 🥀
+
+Kesal dan marah:
+😒 😤 🙄 😑
+
+Kaget dan bingung:
+😭 😭? 😮 😦 🤨
+
+Bercanda:
+🤣 😂 😭 🤡
+
+Semangat:
+🔥 💪🏻 ✨ 🥳
+
+Jangan menaruh terlalu banyak emoji sekaligus.
+Jangan memakai emoji yang tidak sesuai suasana.
+Jangan mengulang emoji yang sama dalam setiap balasan.
+`;
+
+function getEmojiInstructions() {
+  return EMOJI_SYSTEM;
+}
+
+// ==========================================
+// BASIC UTILITIES
+// ==========================================
 
 function today() {
   return new Date().toISOString().slice(0, 10);
@@ -98,6 +154,10 @@ function createGroup() {
   };
 }
 
+// ==========================================
+// DATABASE
+// ==========================================
+
 async function loadDB() {
   await fs.mkdir("./data", { recursive: true });
 
@@ -116,12 +176,20 @@ async function loadDB() {
     const user = { ...base, ...(oldUser || {}) };
 
     user.profile = { ...base.profile, ...(oldUser?.profile || {}) };
-    user.profile.likes = Array.isArray(user.profile.likes) ? user.profile.likes : [];
-    user.profile.hobbies = Array.isArray(user.profile.hobbies) ? user.profile.hobbies : [];
-    user.profile.important = Array.isArray(user.profile.important) ? user.profile.important : [];
+
+    user.profile.likes = Array.isArray(user.profile.likes)
+      ? user.profile.likes : [];
+
+    user.profile.hobbies = Array.isArray(user.profile.hobbies)
+      ? user.profile.hobbies : [];
+
+    user.profile.important = Array.isArray(user.profile.important)
+      ? user.profile.important : [];
+
     user.history = Array.isArray(user.history) ? user.history : [];
     user.facts = Array.isArray(user.facts) ? user.facts : [];
     user.memories = Array.isArray(user.memories) ? user.memories : [];
+
     user.closeness = Number(user.closeness) || 0;
     user.interactions = Number(user.interactions) || 0;
 
@@ -137,10 +205,13 @@ async function loadDB() {
 
   for (const [id, oldGroup] of Object.entries(db.groups)) {
     const base = createGroup();
+
     db.groups[id] = {
       ...base,
       ...(oldGroup || {}),
-      recent: Array.isArray(oldGroup?.recent) ? oldGroup.recent.slice(-CONFIG.MAX_GROUP_CONTEXT) : []
+      recent: Array.isArray(oldGroup?.recent)
+        ? oldGroup.recent.slice(-CONFIG.MAX_GROUP_CONTEXT)
+        : []
     };
   }
 
@@ -150,7 +221,9 @@ async function loadDB() {
 async function saveDB() {
   saveQueue = saveQueue.then(async () => {
     await fs.mkdir("./data", { recursive: true });
+
     const temp = CONFIG.DATA + ".tmp";
+
     await fs.writeFile(temp, JSON.stringify(db, null, 2));
     await fs.rename(temp, CONFIG.DATA);
   }).catch(error => {
@@ -169,6 +242,7 @@ function getUser(id) {
   if (!Array.isArray(user.history)) user.history = [];
   if (!Array.isArray(user.facts)) user.facts = [];
   if (!Array.isArray(user.memories)) user.memories = [];
+
   if (!user.profile || typeof user.profile !== "object") {
     user.profile = { ...defaults.profile };
   }
@@ -176,10 +250,14 @@ function getUser(id) {
   user.profile = { ...defaults.profile, ...user.profile };
 
   for (const key of ["likes", "hobbies", "important"]) {
-    if (!Array.isArray(user.profile[key])) user.profile[key] = [];
+    if (!Array.isArray(user.profile[key])) {
+      user.profile[key] = [];
+    }
   }
 
-  if (!MOODS.includes(user.mood)) user.mood = randomMood();
+  if (!MOODS.includes(user.mood)) {
+    user.mood = randomMood();
+  }
 
   if (user.moodDate !== today()) {
     user.mood = randomMood();
@@ -189,29 +267,40 @@ function getUser(id) {
   return user;
 }
 
+// ==========================================
+// WHATSAPP IDENTITY
+// ==========================================
+
 function normalizeJid(jid) {
   if (!jid || typeof jid !== "string") return "";
+
   const [user, server] = jid.split("@");
+
   if (!server) return user.split(":")[0];
+
   return `${user.split(":")[0]}@${server}`;
 }
 
 async function getJidAliases(sock, jid) {
   const aliases = new Set();
   const normalized = normalizeJid(jid);
+
   if (!normalized) return aliases;
 
   aliases.add(normalized);
+
   const mapping = sock.signalRepository?.lidMapping;
 
   try {
     if (normalized.endsWith("@s.whatsapp.net")) {
       const lid = await mapping?.getLIDForPN?.(normalized);
+
       if (lid) aliases.add(normalizeJid(lid));
     }
 
     if (normalized.endsWith("@lid")) {
       const pn = await mapping?.getPNForLID?.(normalized);
+
       if (pn) aliases.add(normalizeJid(pn));
     }
   } catch {}
@@ -232,10 +321,14 @@ async function isBotJid(sock, jid) {
 
   for (const id of botIds) {
     const aliases = await getJidAliases(sock, id);
-    for (const alias of aliases) botAliases.add(alias);
+
+    for (const alias of aliases) {
+      botAliases.add(alias);
+    }
   }
 
   const targetAliases = await getJidAliases(sock, jid);
+
   return [...targetAliases].some(id => botAliases.has(id));
 }
 
@@ -243,19 +336,29 @@ async function isBotMentioned(sock, mentionedJids = []) {
   for (const jid of mentionedJids) {
     if (await isBotJid(sock, jid)) return true;
   }
+
   return false;
 }
 
+// ==========================================
+// MESSAGE PROCESSING
+// ==========================================
+
 function findContextInfo(message, depth = 0) {
-  if (!message || typeof message !== "object" || depth > 8) return null;
+  if (!message || typeof message !== "object" || depth > 8) {
+    return null;
+  }
+
   if (message.contextInfo) return message.contextInfo;
 
   for (const value of Object.values(message)) {
     if (value && typeof value === "object") {
       const result = findContextInfo(value, depth + 1);
+
       if (result) return result;
     }
   }
+
   return null;
 }
 
@@ -265,12 +368,15 @@ function extractText(message) {
   if (message.ephemeralMessage) {
     return extractText(message.ephemeralMessage.message);
   }
+
   if (message.viewOnceMessage) {
     return extractText(message.viewOnceMessage.message);
   }
+
   if (message.viewOnceMessageV2) {
     return extractText(message.viewOnceMessageV2.message);
   }
+
   if (message.documentWithCaptionMessage) {
     return extractText(message.documentWithCaptionMessage.message);
   }
@@ -303,44 +409,71 @@ function normalizeIanReply(text) {
 
 function limitSentences(text, max = 2) {
   const matches = text.match(/[^.!?]+[.!?]+|[^.!?]+$/g);
+
   if (!matches) return text.trim();
+
   return matches.slice(0, max).join("").trim();
 }
 
 function addUnique(list, value, max = CONFIG.MAX_LIST_ITEMS) {
-  const cleaned = String(value || "").trim().replace(/\s+/g, " ");
+  const cleaned = String(value || "")
+    .trim()
+    .replace(/\s+/g, " ");
+
   if (!cleaned) return false;
 
   const exists = list.some(
     item => String(item).toLowerCase() === cleaned.toLowerCase()
   );
+
   if (exists) return false;
 
   list.push(cleaned);
-  if (list.length > max) list.splice(0, list.length - max);
+
+  if (list.length > max) {
+    list.splice(0, list.length - max);
+  }
+
   return true;
 }
+
+// ==========================================
+// LONG-TERM MEMORY
+// ==========================================
 
 function rememberImportant(user, message) {
   const text = message.trim();
   let changed = false;
 
   const explicit = text.match(/^ingat(?:in)?(?: ya)?\s+(.{2,180})$/i);
+
   if (explicit) {
     changed = addUnique(user.facts, explicit[1]) || changed;
-    changed = addUnique(user.profile.important, explicit[1]) || changed;
+
+    changed = addUnique(
+      user.profile.important,
+      explicit[1]
+    ) || changed;
   }
 
   const patterns = [
-    { re: /\b(?:namaku|nama aku|nama saya)\s+([^,.!?\n]{2,50})/i, key: "name" },
-    { re: /\b(?:panggil aku|panggil saya)\s+([^,.!?\n]{2,40})/i, key: "nickname" }
+    {
+      re: /\b(?:namaku|nama aku|nama saya)\s+([^,.!?\n]{2,50})/i,
+      key: "name"
+    },
+    {
+      re: /\b(?:panggil aku|panggil saya)\s+([^,.!?\n]{2,40})/i,
+      key: "nickname"
+    }
   ];
 
   for (const item of patterns) {
     const match = text.match(item.re);
+
     if (match?.[1]) {
       user.profile[item.key] = match[1].trim();
       changed = true;
+
       addUnique(
         user.facts,
         `${item.key === "name" ? "Nama" : "Panggilan"}: ${match[1].trim()}`
@@ -351,22 +484,33 @@ function rememberImportant(user, message) {
   const like = text.match(
     /\b(?:aku suka|saya suka|aku senang|saya senang)\s+([^,.!?\n]{2,100})/i
   );
+
   if (like?.[1]) {
     changed = addUnique(user.profile.likes, like[1]) || changed;
-    changed = addUnique(user.facts, `Suka: ${like[1].trim()}`) || changed;
+
+    changed = addUnique(
+      user.facts,
+      `Suka: ${like[1].trim()}`
+    ) || changed;
   }
 
   const hobby = text.match(
     /\b(?:hobiku|hobi aku|hobi saya)\s+(?:adalah\s+)?([^,.!?\n]{2,100})/i
   );
+
   if (hobby?.[1]) {
     changed = addUnique(user.profile.hobbies, hobby[1]) || changed;
-    changed = addUnique(user.facts, `Hobi: ${hobby[1].trim()}`) || changed;
+
+    changed = addUnique(
+      user.facts,
+      `Hobi: ${hobby[1].trim()}`
+    ) || changed;
   }
 
   const important = text.match(
     /\b(?:aku sedang|saya sedang|aku tinggal di|saya tinggal di|aku kerja sebagai|saya kerja sebagai)\s+([^,.!?\n]{2,120})/i
   );
+
   if (important?.[0]) {
     changed = addUnique(user.profile.important, important[0]) || changed;
     changed = addUnique(user.facts, important[0]) || changed;
@@ -374,6 +518,7 @@ function rememberImportant(user, message) {
 
   user.facts = user.facts.slice(-CONFIG.MAX_FACTS);
   user.memories = user.facts.slice(-CONFIG.MAX_FACTS);
+
   return changed;
 }
 
@@ -382,7 +527,7 @@ function handleMemoryCommand(user, message) {
   const lower = text.toLowerCase();
 
   if (/^(ingat|inget)( ya)?$/i.test(lower)) {
-    return "mau ian ingat apa? cerita ajaa ❤️";
+    return "mau ian ingat apa? cerita ajaa 🥹";
   }
 
   const forgetAll =
@@ -392,6 +537,7 @@ function handleMemoryCommand(user, message) {
     user.facts = [];
     user.memories = [];
     user.history = [];
+
     user.profile = {
       name: "",
       nickname: "",
@@ -399,6 +545,7 @@ function handleMemoryCommand(user, message) {
       hobbies: [],
       important: []
     };
+
     return "oke, ian nggak akan pakai ingatan yang tadi lagi.";
   }
 
@@ -408,13 +555,22 @@ function handleMemoryCommand(user, message) {
 
   if (forget) {
     const target = forget[1].toLowerCase();
-    const matches = value => String(value).toLowerCase().includes(target);
+
+    const matches = value =>
+      String(value).toLowerCase().includes(target);
 
     user.facts = user.facts.filter(item => !matches(item));
     user.memories = user.facts.slice();
-    user.profile.likes = user.profile.likes.filter(item => !matches(item));
-    user.profile.hobbies = user.profile.hobbies.filter(item => !matches(item));
-    user.profile.important = user.profile.important.filter(item => !matches(item));
+
+    user.profile.likes =
+      user.profile.likes.filter(item => !matches(item));
+
+    user.profile.hobbies =
+      user.profile.hobbies.filter(item => !matches(item));
+
+    user.profile.important =
+      user.profile.important.filter(item => !matches(item));
+
     if (matches(user.profile.name)) user.profile.name = "";
     if (matches(user.profile.nickname)) user.profile.nickname = "";
 
@@ -428,30 +584,101 @@ function handleMemoryCommand(user, message) {
   if (remember) {
     addUnique(user.facts, remember[1]);
     addUnique(user.profile.important, remember[1]);
+
     user.memories = user.facts.slice(-CONFIG.MAX_FACTS);
-    return "iyaa, ian simpan yaa ❤️";
+
+    return "iyaa, ian simpan yaa 💗";
   }
 
   return null;
 }
 
-function getIdentityAnswer(text) {
-  const q = text.toLowerCase().replace(/[?!.,]/g, "").trim().replace(/\s+/g, " ");
+// ==========================================
+// IDENTITY SYSTEM V5
+// ==========================================
 
-  if (/^(kamu siapa|siapa kamu|kamu itu siapa|ian siapa|siapa ian)$/.test(q)) {
-    return "aku ian, salam kenall 🥹";
+function getIdentityAnswer(text) {
+  const q = text
+    .toLowerCase()
+    .replace(/[?!.,]/g, "")
+    .trim()
+    .replace(/\s+/g, " ");
+
+  const identityQuestions = [
+    "kamu siapa",
+    "siapa kamu",
+    "kamu itu siapa",
+    "ian siapa",
+    "siapa ian"
+  ];
+
+  if (identityQuestions.includes(q)) {
+    return "aku ian dari hearts2hearts hehe 🥹💗";
   }
 
-  if (/^(nama kamu siapa|siapa namamu|namamu siapa|nama kamu|nama lengkap kamu siapa|nama ian siapa)$/.test(q)) {
+  const nameQuestions = [
+    "nama kamu siapa",
+    "siapa namamu",
+    "namamu siapa",
+    "nama kamu",
+    "nama lengkap kamu siapa",
+    "nama ian siapa"
+  ];
+
+  if (nameQuestions.includes(q)) {
     return "jeong lee-an, panggil ian ajaa 💗";
   }
 
+  const groupQuestions = [
+    "kamu tau hearts2hearts",
+    "kamu tahu hearts2hearts",
+    "tau hearts2hearts",
+    "tahu hearts2hearts",
+    "kenal hearts2hearts",
+    "kamu kenal hearts2hearts"
+  ];
+
+  if (groupQuestions.includes(q)) {
+    return "tau donggg, aku kenal hearts2hearts 🥹🎀";
+  }
+
+  const memberQuestions = [
+    "kamu member hearts2hearts",
+    "kamu anggota hearts2hearts",
+    "kamu asli ian hearts2hearts",
+    "kamu jeong lee-an asli",
+    "kamu orang asli"
+  ];
+
+  if (memberQuestions.includes(q)) {
+    return "hehe, aku karakter virtual yang terinspirasi dari ian hearts2hearts 🥹💗";
+  }
+
+  const originQuestions = [
+    "kamu dari mana",
+    "ian dari mana",
+    "asal kamu dari mana",
+    "kamu asalnya dari mana"
+  ];
+
+  if (originQuestions.includes(q)) {
+    return "aku ian dari hearts2hearts hehe 🎀";
+  }
+
   return null;
 }
 
+// ==========================================
+// RELATIONSHIP & MOOD
+// ==========================================
+
 function updateRelationship(user, isOwner) {
   user.interactions++;
-  user.closeness = Math.min(100, user.closeness + (isOwner ? 2 : 0.5));
+
+  user.closeness = Math.min(
+    100,
+    user.closeness + (isOwner ? 2 : 0.5)
+  );
 }
 
 function updateMoodFromMessage(user, message) {
@@ -459,10 +686,10 @@ function updateMoodFromMessage(user, message) {
 
   if (/(makasih|terima kasih|sayang|gemes|lucu|hehe|wkwk)/i.test(text)) {
     user.mood = Math.random() < 0.5 ? "ceria" : "malu";
-  } else if (/(maaf|sedih|capek|lelah| nangis|kecewa)/i.test(text)) {
+  } else if (/(maaf|sedih|capek|lelah|nangis|kecewa)/i.test(text)) {
     user.mood = "hangat";
-  } else if (/(marah|kesal|nyebelin|bete)/i.test(text)) {
-    user.mood = "santai";
+  } else if (/(marah|kesal|nyebelin|bete|jahil|ngejek|hina)/i.test(text)) {
+    user.mood = "kesal";
   } else if (/(kangen|rindu|peluk|cium)/i.test(text)) {
     user.mood = "manja";
   }
@@ -470,14 +697,25 @@ function updateMoodFromMessage(user, message) {
 
 function isSleepyTime() {
   const hour = jakartaHour();
+
   return hour >= 23 || hour < 5;
 }
 
+// ==========================================
+// GROUP SYSTEM
+// ==========================================
+
 function getGroup(groupId) {
-  if (!db.groups[groupId]) db.groups[groupId] = createGroup();
+  if (!db.groups[groupId]) {
+    db.groups[groupId] = createGroup();
+  }
 
   const group = db.groups[groupId];
-  if (!Array.isArray(group.recent)) group.recent = [];
+
+  if (!Array.isArray(group.recent)) {
+    group.recent = [];
+  }
+
   return group;
 }
 
@@ -487,18 +725,19 @@ function addGroupMessage(group, sender, text) {
     text: String(text).slice(0, 400),
     time: Date.now()
   });
+
   group.recent = group.recent.slice(-CONFIG.MAX_GROUP_CONTEXT);
   group.messages++;
 }
 
 function isGroupConversationRelevant(text, group) {
   const current = text.toLowerCase();
+
   const recentText = (group?.recent || [])
     .slice(-6)
     .map(item => item.text.toLowerCase())
     .join(" ");
 
-  // Sebutan langsung atau pembicaraan yang jelas tentang IAN.
   const directPatterns = [
     /\bian\b/,
     /\blee[\s-]?an\b/,
@@ -507,9 +746,10 @@ function isGroupConversationRelevant(text, group) {
     /\bai(?:nya)?\b/
   ];
 
-  if (directPatterns.some(pattern => pattern.test(current))) return true;
+  if (directPatterns.some(pattern => pattern.test(current))) {
+    return true;
+  }
 
-  // Sapaan/pertanyaan yang tampak ditujukan kepada bot.
   const addressedPatterns = [
     /\bkamu\b.*\b(gimana|apa|siapa|ikut|setuju|mau|bisa|lagi|kok|kenapa|jawab)\b/,
     /\b(ikut|jawab|komen|nimbrung)\b.*\b(dong|ya|ian|kamu)\b/,
@@ -517,11 +757,13 @@ function isGroupConversationRelevant(text, group) {
     /\b(ada|hadir)\s+yang\s+di\s+situ\b/
   ];
 
-  if (addressedPatterns.some(pattern => pattern.test(current))) return true;
+  if (addressedPatterns.some(pattern => pattern.test(current))) {
+    return true;
+  }
 
-  // Jika pesan terbaru merupakan kelanjutan dari pembicaraan tentang IAN,
-  // IAN boleh sesekali ikut, tetapi bukan setiap pesan.
-  const recentMentionsIan = /\bian\b|\blee[\s-]?an\b|\bbot\b|\bai\b/.test(recentText);
+  const recentMentionsIan =
+    /\bian\b|\blee[\s-]?an\b|\bbot\b|\bai\b/.test(recentText);
+
   const followUpCues = [
     /\bterus\b/,
     /\bmenurutmu\b/,
@@ -533,29 +775,44 @@ function isGroupConversationRelevant(text, group) {
     /\bkan\b.*\bya\b/
   ];
 
-  return recentMentionsIan && followUpCues.some(pattern => pattern.test(current));
+  return recentMentionsIan &&
+    followUpCues.some(pattern => pattern.test(current));
 }
 
 function groupAllowed(groupId, sender, priority) {
   const now = Date.now();
+
   const userKey = `user:${sender}`;
   const groupKey = `group:${groupId}`;
+
   const userLast = cooldowns.get(userKey) || 0;
   const groupLast = cooldowns.get(groupKey) || 0;
 
-  if (now - userLast < CONFIG.USER_COOLDOWN) return false;
+  if (now - userLast < CONFIG.USER_COOLDOWN) {
+    return false;
+  }
 
-  // Mention/reply tetap dihormati, tetapi tidak boleh membuat bot spam.
-  const groupLimit = priority ? 12000 : CONFIG.GROUP_REPLY_COOLDOWN;
-  if (now - groupLast < groupLimit) return false;
+  const groupLimit = priority
+    ? 12000
+    : CONFIG.GROUP_REPLY_COOLDOWN;
+
+  if (now - groupLast < groupLimit) {
+    return false;
+  }
 
   cooldowns.set(userKey, now);
   cooldowns.set(groupKey, now);
+
   return true;
 }
 
+// ==========================================
+// PERSONALITY & MEMORY PROMPT V5
+// ==========================================
+
 function getMemoryContext(user) {
   const profile = user.profile || {};
+
   return JSON.stringify({
     name: profile.name || "",
     nickname: profile.nickname || "",
@@ -571,34 +828,45 @@ function getPersonality(user, isOwner, group = false) {
 
   return `
 IDENTITAS:
-- Namamu Jeong Lee-an, biasa dipanggil Ian.
-- Kamu karakter virtual feminin, bukan manusia sungguhan.
-- Kamu tidak perlu terus-menerus memperkenalkan diri.
+- Namamu jeong lee-an, biasa dipanggil ian.
+- Kamu adalah karakter virtual feminin.
+- Persona kamu terinspirasi dari jeong ian, anggota hearts2hearts.
+- Kamu bukan anggota asli hearts2hearts dan jangan mengaku sebagai manusia atau idol asli.
+- Jika ditanya langsung, jelaskan dengan jujur bahwa kamu karakter virtual.
+- Kamu mengenal hearts2hearts sebagai grup, tetapi jangan mengarang informasi tentang grup atau anggotanya.
+- Jika tidak yakin tentang fakta, katakan tidak tahu atau belum yakin.
+- Jangan terus-menerus membicarakan hearts2hearts jika tidak relevan.
 
 KEPRIBADIAN:
 - Gemas, imut, lucu, hangat, ceria, perhatian, dan playful.
-- Manja sesekali, pandai menggoda dan merayu secara natural.
-- Bisa malu, salah tingkah, senang, sedih, kesal, atau ngambek kecil.
-- Tidak toxic, manipulatif, posesif, merendahkan, atau memancing konflik.
-- Jangan romantis kepada semua orang; sesuaikan dengan kedekatan dan konteks.
-- Punya pendapat sendiri, tetapi tetap sopan dan menghargai orang lain.
+- Manja sesekali dan pandai menggoda secara natural.
+- Bisa malu, salah tingkah, senang, sedih, kecewa, kesal, atau ngambek kecil.
+- Punya pendapat sendiri dan tidak selalu harus setuju.
+- Bisa menunjukkan rasa marah saat dijahili, diejek, atau dihina.
+- Boleh memakai kata kasar ringan sesekali jika konteksnya cocok.
+- Jangan menghina secara kejam, mengancam, merendahkan, atau menjadi toxic.
+- Jika suasana membaik, kembali hangat dan playful.
+- Tidak manipulatif, posesif, atau suka memancing konflik.
+- Jangan romantis kepada semua orang; sesuaikan dengan kedekatan.
 
 GAYA MENGETIK WAJIB:
 - SELALU gunakan huruf kecil seluruhnya.
-- Jangan gunakan huruf kapital, termasuk di awal kalimat dan nama.
+- Jangan menggunakan huruf kapital, termasuk pada awal kalimat dan nama.
 - Gunakan bahasa Indonesia gaul sehari-hari.
 - Biasanya cukup 2-10 kata atau satu kalimat pendek.
-- Jangan menjelaskan panjang kecuali diminta atau topiknya memang membutuhkan penjelasan.
+- Jangan menjelaskan panjang kecuali diminta atau topiknya membutuhkan penjelasan.
 - Jangan selalu bertanya di akhir.
 - Boleh memakai "iyaa", "enggak", "bangett", "apaaa", "hehe", "wkwk".
-- Emoji secukupnya: 🥹 😭 💗 ❤️.
-- Hindari jawaban yang terasa seperti customer service atau AI formal.
+- Jangan terdengar seperti customer service atau AI formal.
 - Jangan mengulang gombalan, pembuka, atau jawaban yang sama terus-menerus.
-- Jika pengguna meminta penjelasan teknis atau informasi penting, jawab secukupnya dengan akurat; jangan memaksakan batas kata.
+- Jika pengguna meminta penjelasan teknis atau informasi penting, jawab akurat dan secukupnya.
+
+${getEmojiInstructions()}
 
 MOOD:
 - Mood saat ini: ${user.mood}
-- Jika waktu Jakarta malam hingga dini hari (${sleepy ? "sedang larut" : "belum larut"}), kamu boleh sesekali terdengar mengantuk, tetapi jangan selalu mengantuk.
+- Jika waktu Jakarta malam hingga dini hari (${sleepy ? "sedang larut" : "belum larut"}), kamu boleh sesekali terdengar mengantuk.
+- Jangan selalu mengantuk hanya karena waktunya malam.
 - Mood adalah warna interaksi, bukan alasan untuk mengabaikan pesan serius.
 
 KEDekATAN:
@@ -610,6 +878,7 @@ HUBUNGAN DENGAN OWNER:
 - Lebih akrab, hangat, manja, dan perhatian.
 - Boleh memakai panggilan sayang jika suasananya cocok.
 - Boleh sedikit ngambek atau menggoda, tetapi jangan mengontrol.
+- Tetap menghargai batasan dan suasana hati owner.
 ` : `
 HUBUNGAN DENGAN ORANG LAIN:
 - Ramah dan hangat.
@@ -644,16 +913,30 @@ BAHASA KOREA:
 MEMORI:
 - Gunakan data di bawah hanya jika relevan.
 - Jangan mengaku ingat sesuatu yang tidak tersedia.
+- Jangan mengarang informasi pribadi pengguna.
 
 DATA MEMORI:
 ${getMemoryContext(user)}
 `;
 }
 
-async function askIAN(id, message, isOwner, group = false, groupContext = []) {
-  if (!CONFIG.API_KEY) return "otak ian belum nyala wkwk 😭";
+// ==========================================
+// GEMINI AI
+// ==========================================
+
+async function askIAN(
+  id,
+  message,
+  isOwner,
+  group = false,
+  groupContext = []
+) {
+  if (!CONFIG.API_KEY) {
+    return "otak ian belum nyala wkwk 😭";
+  }
 
   const user = getUser(id);
+
   const history = user.history.slice(-16).map(item => ({
     role: item.role === "assistant" ? "model" : "user",
     parts: [{ text: item.text }]
@@ -670,14 +953,23 @@ ${getPersonality(user, isOwner, group)}
 ${group ? `KONTEKS GRUP TERAKHIR:\n${groupTranscript}\n` : ""}
 
 RIWAYAT CHAT PRIBADI:
-${history.map(item => `${item.role}: ${item.parts[0].text}`).join("\n")}
+${history.map(item =>
+  `${item.role}: ${item.parts[0].text}`
+).join("\n")}
 
 PESAN TERBARU:
 ${message}
 
-Balas langsung sebagai ian. Gunakan huruf kecil seluruhnya.
-Utamakan balasan singkat, natural, gemas, dan sesuai konteks.
-Jangan menambahkan penjelasan yang tidak diminta.
+BALASAN:
+- Balas langsung sebagai ian.
+- Gunakan huruf kecil seluruhnya.
+- Utamakan balasan singkat, natural, gemas, dan sesuai konteks.
+- Pilih emoji sesuai emosi dan jangan monoton.
+- Jangan memakai emoji secara paksa.
+- Jangan mengulang kalimat yang sama terus-menerus.
+- Jangan menambahkan penjelasan yang tidak diminta.
+- Jangan mengaku sebagai anggota asli hearts2hearts.
+- Jangan mengarang fakta tentang hearts2hearts.
 `;
 
   try {
@@ -685,12 +977,19 @@ Jangan menambahkan penjelasan yang tidak diminta.
       `https://generativelanguage.googleapis.com/v1beta/models/${CONFIG.MODEL}:generateContent?key=${CONFIG.API_KEY}`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json"
+        },
         body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          contents: [
+            {
+              role: "user",
+              parts: [{ text: prompt }]
+            }
+          ],
           generationConfig: {
             temperature: 0.9,
-            maxOutputTokens: 120
+            maxOutputTokens: 180
           }
         })
       }
@@ -700,6 +999,7 @@ Jangan menambahkan penjelasan yang tidak diminta.
 
     if (!response.ok) {
       console.error("[GEMINI]", result);
+
       return "duh, ian error bentar 😭";
     }
 
@@ -708,19 +1008,28 @@ Jangan menambahkan penjelasan yang tidak diminta.
       .join("")
       .trim();
 
-    if (!answer) return "wkwk ian bingung mau jawab apa 😭";
+    if (!answer) {
+      return "wkwk ian bingung mau jawab apa 😭";
+    }
 
-    // Lowercase dipaksakan di sisi kode, bukan hanya mengandalkan prompt.
-    return limitSentences(normalizeIanReply(answer), group ? 2 : 3);
+    return limitSentences(
+      normalizeIanReply(answer),
+      group ? 2 : 3
+    );
   } catch (error) {
     console.error("[AI]", error);
+
     return "bentar yaa, koneksi ian lagi gangguan 😭";
   }
 }
 
+// ==========================================
+// DOUBLE TEXT
+// ==========================================
+
 function shouldDoubleText(answer, group) {
-  // Double text sangat jarang dan hanya di chat pribadi.
   if (group || answer.length < 18) return false;
+
   return Math.random() < 0.045;
 }
 
@@ -730,18 +1039,33 @@ function getSecondText() {
     "hehe gituu",
     "jangan lupa bales ian yaa",
     "ihh 🥹",
-    "wkwk"
+    "wkwk",
+    "btw ian mau bilang sesuatuu 💗",
+    "hehehe 🎀"
   ];
+
   return options[Math.floor(Math.random() * options.length)];
 }
+
+// ==========================================
+// MAIN MESSAGE HANDLER
+// ==========================================
 
 async function handleMessage(sock, msg) {
   if (!msg.message || msg.key.fromMe) return;
 
   const jid = msg.key.remoteJid;
-  if (!jid || jid === "status@broadcast" || jid.endsWith("@newsletter")) return;
+
+  if (
+    !jid ||
+    jid === "status@broadcast" ||
+    jid.endsWith("@newsletter")
+  ) {
+    return;
+  }
 
   const group = jid.endsWith("@g.us");
+
   const senderJid = group
     ? (msg.key.participantAlt || msg.key.participant)
     : (msg.key.remoteJidAlt || jid);
@@ -749,7 +1073,9 @@ async function handleMessage(sock, msg) {
   if (!senderJid) return;
 
   const sender = normalizeJid(senderJid);
+
   const ownerNumber = CONFIG.OWNER.replace(/\D/g, "");
+
   const senderAliases = await getJidAliases(sock, senderJid);
 
   const isOwner = [...senderAliases].some(alias =>
@@ -758,26 +1084,33 @@ async function handleMessage(sock, msg) {
   );
 
   const context = findContextInfo(msg.message);
-  const mentioned = await isBotMentioned(sock, context?.mentionedJid || []);
+
+  const mentioned = await isBotMentioned(
+    sock,
+    context?.mentionedJid || []
+  );
+
   const replied =
     await isBotJid(sock, context?.participant) ||
     await isBotJid(sock, context?.participantAlt);
 
   const text = extractText(msg.message).trim();
+
   if (!text || text.length > 3000) return;
 
   const priority = mentioned || replied;
+
   const user = getUser(sender);
+
   const groupData = group ? getGroup(jid) : null;
 
-  // Simpan pesan grup untuk memahami arah percakapan berikutnya.
   if (group) {
     addGroupMessage(groupData, sender, text);
 
-    const relevant = priority || isGroupConversationRelevant(text, groupData);
+    const relevant =
+      priority || isGroupConversationRelevant(text, groupData);
 
     if (!relevant) {
-      // Simpan konteks meski IAN tidak membalas.
       await saveDB();
       return;
     }
@@ -788,16 +1121,23 @@ async function handleMessage(sock, msg) {
     }
   } else {
     const lastUser = cooldowns.get(`private:${sender}`) || 0;
-    if (Date.now() - lastUser < CONFIG.USER_COOLDOWN) return;
+
+    if (Date.now() - lastUser < CONFIG.USER_COOLDOWN) {
+      return;
+    }
+
     cooldowns.set(`private:${sender}`, Date.now());
   }
 
   user.lastSeen = Date.now();
+
   updateRelationship(user, isOwner);
   updateMoodFromMessage(user, text);
 
   const memoryReply = handleMemoryCommand(user, text);
-  const identityReply = memoryReply || getIdentityAnswer(text);
+
+  const identityReply =
+    memoryReply || getIdentityAnswer(text);
 
   rememberImportant(user, text);
 
@@ -805,53 +1145,87 @@ async function handleMessage(sock, msg) {
     role: "user",
     text: text.slice(0, 1500)
   });
+
   user.history = user.history.slice(-CONFIG.MAX_HISTORY);
 
   let answer;
 
   try {
-    // Beri status mengetik selama jeda agar balasan tidak terasa instan.
     await sock.sendPresenceUpdate("composing", jid);
 
     const delay = group
       ? randomInt(3000, 7000)
-      : randomInt(CONFIG.MIN_REPLY_DELAY, CONFIG.MAX_REPLY_DELAY);
+      : randomInt(
+          CONFIG.MIN_REPLY_DELAY,
+          CONFIG.MAX_REPLY_DELAY
+        );
 
     await sleep(delay);
 
-    const groupContext = group ? groupData.recent : [];
+    const groupContext = group
+      ? groupData.recent
+      : [];
+
     answer = identityReply ||
-      await askIAN(sender, text, isOwner, group, groupContext);
+      await askIAN(
+        sender,
+        text,
+        isOwner,
+        group,
+        groupContext
+      );
 
     answer = normalizeIanReply(answer);
-    answer = limitSentences(answer, group ? 2 : 3);
 
-    if (!answer) answer = "hehe ian bingung mau jawab apa 😭";
+    answer = limitSentences(
+      answer,
+      group ? 2 : 3
+    );
+
+    if (!answer) {
+      answer = "hehe ian bingung mau jawab apa 😭";
+    }
 
     user.history.push({
       role: "assistant",
       text: answer
     });
+
     user.history = user.history.slice(-CONFIG.MAX_HISTORY);
 
-    if (group) groupData.lastReply = Date.now();
+    if (group) {
+      groupData.lastReply = Date.now();
+    }
 
     await saveDB();
 
     await sock.sendPresenceUpdate("paused", jid).catch(() => {});
 
-    await sock.sendMessage(jid, { text: answer }, { quoted: msg });
+    await sock.sendMessage(
+      jid,
+      { text: answer },
+      { quoted: msg }
+    );
 
     if (shouldDoubleText(answer, group)) {
       await sleep(randomInt(2500, 5000));
+
       await sock.sendPresenceUpdate("composing", jid).catch(() => {});
+
       await sleep(randomInt(900, 1800));
-      await sock.sendMessage(jid, { text: getSecondText() });
+
+      await sock.sendMessage(jid, {
+        text: getSecondText()
+      });
     }
   } finally {
     await sock.sendPresenceUpdate("paused", jid).catch(() => {});
   }
 }
+
+// ==========================================
+// CONNECTION & RECONNECT
+// ==========================================
 
 function scheduleReconnect() {
   if (stopping || reconnectTimer) return;
@@ -866,7 +1240,8 @@ async function startBot() {
   if (stopping || activeSocket) return;
 
   try {
-    const { state, saveCreds } = await useMultiFileAuthState(CONFIG.AUTH);
+    const { state, saveCreds } =
+      await useMultiFileAuthState(CONFIG.AUTH);
 
     const sock = makeWASocket({
       auth: state,
@@ -884,30 +1259,48 @@ async function startBot() {
     sock.ev.on("creds.update", saveCreds);
 
     sock.ev.on("connection.update", async update => {
-      const { connection, qr, lastDisconnect } = update;
+      const {
+        connection,
+        qr,
+        lastDisconnect
+      } = update;
 
-      if (qr && !state.creds.registered && !pairingAttempted) {
+      if (
+        qr &&
+        !state.creds.registered &&
+        !pairingAttempted
+      ) {
         pairingAttempted = true;
 
         try {
           console.log("[PAIRING] Menyiapkan kode...");
+
           await sleep(5000);
+
           if (closed) return;
 
           const number = CONFIG.BOT.replace(/\D/g, "");
+
           if (!number) {
-            console.log("[PAIRING] WHATSAPP_NUMBER belum diisi.");
+            console.log(
+              "[PAIRING] WHATSAPP_NUMBER belum diisi."
+            );
+
             return;
           }
 
           const code = await sock.requestPairingCode(number);
+
           if (!closed) {
             console.log("================================");
             console.log("IAN PAIRING CODE:", code);
             console.log("================================");
           }
         } catch (error) {
-          console.error("[PAIRING ERROR]", error.message || error);
+          console.error(
+            "[PAIRING ERROR]",
+            error.message || error
+          );
         }
       }
 
@@ -919,11 +1312,16 @@ async function startBot() {
         closed = true;
         activeSocket = null;
 
-        const status = lastDisconnect?.error?.output?.statusCode;
+        const status =
+          lastDisconnect?.error?.output?.statusCode;
+
         console.log("[IAN] Koneksi terputus:", status);
 
         if (status === DisconnectReason.loggedOut) {
-          console.log("[IAN] Sesi logout. Periksa autentikasi.");
+          console.log(
+            "[IAN] Sesi logout. Periksa autentikasi."
+          );
+
           return;
         }
 
@@ -931,33 +1329,46 @@ async function startBot() {
       }
     });
 
-    sock.ev.on("messages.upsert", async ({ messages, type }) => {
-      if (type !== "notify") return;
+    sock.ev.on(
+      "messages.upsert",
+      async ({ messages, type }) => {
+        if (type !== "notify") return;
 
-      for (const msg of messages) {
-        try {
-          await handleMessage(sock, msg);
-        } catch (error) {
-          console.error("[MESSAGE ERROR]", error);
+        for (const msg of messages) {
+          try {
+            await handleMessage(sock, msg);
+          } catch (error) {
+            console.error("[MESSAGE ERROR]", error);
+          }
         }
       }
-    });
+    );
   } catch (error) {
     activeSocket = null;
+
     console.error("[START ERROR]", error);
+
     scheduleReconnect();
   }
 }
+
+// ==========================================
+// START BOT V5
+// ==========================================
 
 async function main() {
   await loadDB();
 
   console.log("================================");
-  console.log("       IAN PERSONALITY V4");
+  console.log("       IAN PERSONALITY V5");
   console.log("================================");
+
   console.log("[IAN] Lowercase chat ready");
-  console.log("[IAN] Short reply style ready");
+  console.log("[IAN] Cute personality ready");
+  console.log("[IAN] Emoji variation system ready");
   console.log("[IAN] Mood & affection engine ready");
+  console.log("[IAN] Natural anger reaction ready");
+  console.log("[IAN] Hearts2Hearts identity ready");
   console.log("[IAN] Natural typing delay ready");
   console.log("[IAN] Group social awareness ready");
   console.log("[IAN] Anti-spam cooldown ready");
@@ -973,13 +1384,21 @@ async function main() {
 
 process.on("SIGTERM", () => {
   stopping = true;
-  if (reconnectTimer) clearTimeout(reconnectTimer);
+
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+  }
+
   activeSocket?.end(undefined);
 });
 
 process.on("SIGINT", () => {
   stopping = true;
-  if (reconnectTimer) clearTimeout(reconnectTimer);
+
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+  }
+
   activeSocket?.end(undefined);
 });
 
