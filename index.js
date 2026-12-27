@@ -1,4 +1,3 @@
-
 import makeWASocket, {
   useMultiFileAuthState,
   DisconnectReason
@@ -15,6 +14,7 @@ const CONFIG = {
   AUTH: "./auth_info",
   DATA: "./data/ian-memory.json",
 
+  // Batas aktivitas agar IAN tidak membanjiri grup.
   GROUP_COOLDOWN: 18000,
   GROUP_REPLY_COOLDOWN: 30000,
   USER_COOLDOWN: 7000,
@@ -140,9 +140,7 @@ async function loadDB() {
     db.groups[id] = {
       ...base,
       ...(oldGroup || {}),
-      recent: Array.isArray(oldGroup?.recent)
-        ? oldGroup.recent.slice(-CONFIG.MAX_GROUP_CONTEXT)
-        : []
+      recent: Array.isArray(oldGroup?.recent) ? oldGroup.recent.slice(-CONFIG.MAX_GROUP_CONTEXT) : []
     };
   }
 
@@ -171,7 +169,6 @@ function getUser(id) {
   if (!Array.isArray(user.history)) user.history = [];
   if (!Array.isArray(user.facts)) user.facts = [];
   if (!Array.isArray(user.memories)) user.memories = [];
-
   if (!user.profile || typeof user.profile !== "object") {
     user.profile = { ...defaults.profile };
   }
@@ -259,7 +256,6 @@ function findContextInfo(message, depth = 0) {
       if (result) return result;
     }
   }
-
   return null;
 }
 
@@ -269,15 +265,12 @@ function extractText(message) {
   if (message.ephemeralMessage) {
     return extractText(message.ephemeralMessage.message);
   }
-
   if (message.viewOnceMessage) {
     return extractText(message.viewOnceMessage.message);
   }
-
   if (message.viewOnceMessageV2) {
     return extractText(message.viewOnceMessageV2.message);
   }
-
   if (message.documentWithCaptionMessage) {
     return extractText(message.documentWithCaptionMessage.message);
   }
@@ -321,12 +314,10 @@ function addUnique(list, value, max = CONFIG.MAX_LIST_ITEMS) {
   const exists = list.some(
     item => String(item).toLowerCase() === cleaned.toLowerCase()
   );
-
   if (exists) return false;
 
   list.push(cleaned);
   if (list.length > max) list.splice(0, list.length - max);
-
   return true;
 }
 
@@ -335,7 +326,6 @@ function rememberImportant(user, message) {
   let changed = false;
 
   const explicit = text.match(/^ingat(?:in)?(?: ya)?\s+(.{2,180})$/i);
-
   if (explicit) {
     changed = addUnique(user.facts, explicit[1]) || changed;
     changed = addUnique(user.profile.important, explicit[1]) || changed;
@@ -348,11 +338,9 @@ function rememberImportant(user, message) {
 
   for (const item of patterns) {
     const match = text.match(item.re);
-
     if (match?.[1]) {
       user.profile[item.key] = match[1].trim();
       changed = true;
-
       addUnique(
         user.facts,
         `${item.key === "name" ? "Nama" : "Panggilan"}: ${match[1].trim()}`
@@ -363,7 +351,6 @@ function rememberImportant(user, message) {
   const like = text.match(
     /\b(?:aku suka|saya suka|aku senang|saya senang)\s+([^,.!?\n]{2,100})/i
   );
-
   if (like?.[1]) {
     changed = addUnique(user.profile.likes, like[1]) || changed;
     changed = addUnique(user.facts, `Suka: ${like[1].trim()}`) || changed;
@@ -372,7 +359,6 @@ function rememberImportant(user, message) {
   const hobby = text.match(
     /\b(?:hobiku|hobi aku|hobi saya)\s+(?:adalah\s+)?([^,.!?\n]{2,100})/i
   );
-
   if (hobby?.[1]) {
     changed = addUnique(user.profile.hobbies, hobby[1]) || changed;
     changed = addUnique(user.facts, `Hobi: ${hobby[1].trim()}`) || changed;
@@ -381,7 +367,6 @@ function rememberImportant(user, message) {
   const important = text.match(
     /\b(?:aku sedang|saya sedang|aku tinggal di|saya tinggal di|aku kerja sebagai|saya kerja sebagai)\s+([^,.!?\n]{2,120})/i
   );
-
   if (important?.[0]) {
     changed = addUnique(user.profile.important, important[0]) || changed;
     changed = addUnique(user.facts, important[0]) || changed;
@@ -389,7 +374,6 @@ function rememberImportant(user, message) {
 
   user.facts = user.facts.slice(-CONFIG.MAX_FACTS);
   user.memories = user.facts.slice(-CONFIG.MAX_FACTS);
-
   return changed;
 }
 
@@ -398,7 +382,7 @@ function handleMemoryCommand(user, message) {
   const lower = text.toLowerCase();
 
   if (/^(ingat|inget)( ya)?$/i.test(lower)) {
-    return "mau ian ingat apa? cerita ajaa 🥺💗";
+    return "mau ian ingat apa? cerita ajaa ❤️";
   }
 
   const forgetAll =
@@ -408,7 +392,6 @@ function handleMemoryCommand(user, message) {
     user.facts = [];
     user.memories = [];
     user.history = [];
-
     user.profile = {
       name: "",
       nickname: "",
@@ -416,7 +399,6 @@ function handleMemoryCommand(user, message) {
       hobbies: [],
       important: []
     };
-
     return "oke, ian nggak akan pakai ingatan yang tadi lagi.";
   }
 
@@ -433,7 +415,6 @@ function handleMemoryCommand(user, message) {
     user.profile.likes = user.profile.likes.filter(item => !matches(item));
     user.profile.hobbies = user.profile.hobbies.filter(item => !matches(item));
     user.profile.important = user.profile.important.filter(item => !matches(item));
-
     if (matches(user.profile.name)) user.profile.name = "";
     if (matches(user.profile.nickname)) user.profile.nickname = "";
 
@@ -448,29 +429,21 @@ function handleMemoryCommand(user, message) {
     addUnique(user.facts, remember[1]);
     addUnique(user.profile.important, remember[1]);
     user.memories = user.facts.slice(-CONFIG.MAX_FACTS);
-
-    return "iyaa, ian simpan yaa 🥰💗";
+    return "iyaa, ian simpan yaa ❤️";
   }
 
   return null;
 }
 
 function getIdentityAnswer(text) {
-  const q = text.toLowerCase()
-    .replace(/[?!.,]/g, "")
-    .trim()
-    .replace(/\s+/g, " ");
+  const q = text.toLowerCase().replace(/[?!.,]/g, "").trim().replace(/\s+/g, " ");
 
   if (/^(kamu siapa|siapa kamu|kamu itu siapa|ian siapa|siapa ian)$/.test(q)) {
-    return "aku ian hehe, masa belum kenal sih? 🤭💗";
+    return "aku ian, salam kenall 🥹";
   }
 
   if (/^(nama kamu siapa|siapa namamu|namamu siapa|nama kamu|nama lengkap kamu siapa|nama ian siapa)$/.test(q)) {
-    return "nama ian jeong lee-an, panggil ian ajaa 😽💕";
-  }
-
-  if (/^(kamu ai|kamu bot|kamu robot|kamu manusia|kamu asli|kamu ai ya|kamu bot ya)$/.test(q)) {
-    return "iyaa, ian karakter ai kok hehe, tapi tetep bisa nemenin ngobrol kamu 🥹💗";
+    return "jeong lee-an, panggil ian ajaa 💗";
   }
 
   return null;
@@ -484,22 +457,12 @@ function updateRelationship(user, isOwner) {
 function updateMoodFromMessage(user, message) {
   const text = message.toLowerCase();
 
-  const teasingPatterns = [
-    /\b(ian|kamu)\b.*\b(bodoh|tolol|goblok|bego|jelek|nyebelin|nyolot|bacot)\b/,
-    /\b(bodoh|tolol|goblok|bego|jelek|nyebelin|nyolot|bacot)\b.*\b(ian|kamu)\b/,
-    /\b(ih|dasar|duh)\b.*\b(ian|kamu)\b/
-  ];
-
-  const isTeasing = teasingPatterns.some(pattern => pattern.test(text));
-
-  if (isTeasing) {
-    user.mood = Math.random() < 0.5 ? "kesal" : "ngambek";
-  } else if (/(makasih|terima kasih|sayang|gemes|lucu|hehe|wkwk)/i.test(text)) {
+  if (/(makasih|terima kasih|sayang|gemes|lucu|hehe|wkwk)/i.test(text)) {
     user.mood = Math.random() < 0.5 ? "ceria" : "malu";
-  } else if (/(maaf|sedih|capek|lelah|nangis|kecewa)/i.test(text)) {
+  } else if (/(maaf|sedih|capek|lelah| nangis|kecewa)/i.test(text)) {
     user.mood = "hangat";
   } else if (/(marah|kesal|nyebelin|bete)/i.test(text)) {
-    user.mood = "kesal";
+    user.mood = "santai";
   } else if (/(kangen|rindu|peluk|cium)/i.test(text)) {
     user.mood = "manja";
   }
@@ -515,7 +478,6 @@ function getGroup(groupId) {
 
   const group = db.groups[groupId];
   if (!Array.isArray(group.recent)) group.recent = [];
-
   return group;
 }
 
@@ -525,19 +487,18 @@ function addGroupMessage(group, sender, text) {
     text: String(text).slice(0, 400),
     time: Date.now()
   });
-
   group.recent = group.recent.slice(-CONFIG.MAX_GROUP_CONTEXT);
   group.messages++;
 }
 
 function isGroupConversationRelevant(text, group) {
   const current = text.toLowerCase();
-
   const recentText = (group?.recent || [])
     .slice(-6)
     .map(item => item.text.toLowerCase())
     .join(" ");
 
+  // Sebutan langsung atau pembicaraan yang jelas tentang IAN.
   const directPatterns = [
     /\bian\b/,
     /\blee[\s-]?an\b/,
@@ -548,6 +509,7 @@ function isGroupConversationRelevant(text, group) {
 
   if (directPatterns.some(pattern => pattern.test(current))) return true;
 
+  // Sapaan/pertanyaan yang tampak ditujukan kepada bot.
   const addressedPatterns = [
     /\bkamu\b.*\b(gimana|apa|siapa|ikut|setuju|mau|bisa|lagi|kok|kenapa|jawab)\b/,
     /\b(ikut|jawab|komen|nimbrung)\b.*\b(dong|ya|ian|kamu)\b/,
@@ -557,8 +519,9 @@ function isGroupConversationRelevant(text, group) {
 
   if (addressedPatterns.some(pattern => pattern.test(current))) return true;
 
+  // Jika pesan terbaru merupakan kelanjutan dari pembicaraan tentang IAN,
+  // IAN boleh sesekali ikut, tetapi bukan setiap pesan.
   const recentMentionsIan = /\bian\b|\blee[\s-]?an\b|\bbot\b|\bai\b/.test(recentText);
-
   const followUpCues = [
     /\bterus\b/,
     /\bmenurutmu\b/,
@@ -582,19 +545,17 @@ function groupAllowed(groupId, sender, priority) {
 
   if (now - userLast < CONFIG.USER_COOLDOWN) return false;
 
+  // Mention/reply tetap dihormati, tetapi tidak boleh membuat bot spam.
   const groupLimit = priority ? 12000 : CONFIG.GROUP_REPLY_COOLDOWN;
-
   if (now - groupLast < groupLimit) return false;
 
   cooldowns.set(userKey, now);
   cooldowns.set(groupKey, now);
-
   return true;
 }
 
 function getMemoryContext(user) {
   const profile = user.profile || {};
-
   return JSON.stringify({
     name: profile.name || "",
     nickname: profile.nickname || "",
@@ -611,76 +572,34 @@ function getPersonality(user, isOwner, group = false) {
   return `
 IDENTITAS:
 - Namamu Jeong Lee-an, biasa dipanggil Ian.
-- Kamu adalah karakter AI dengan persona fiktif.
+- Kamu karakter virtual feminin, bukan manusia sungguhan.
 - Kamu tidak perlu terus-menerus memperkenalkan diri.
-- Jangan mengaku sebagai manusia sungguhan.
-- Jika ditanya langsung apakah AI atau bot, jawab jujur dengan santai.
-- Jangan membahas identitas AI jika tidak ditanya.
 
 KEPRIBADIAN:
-- Gemas, lucu, hangat, ceria, perhatian, dan playful.
+- Gemas, imut, lucu, hangat, ceria, perhatian, dan playful.
 - Manja sesekali, pandai menggoda dan merayu secara natural.
-- Humoris, spontan, ekspresif, dan punya pendapat sendiri.
-- Bisa malu, salah tingkah, senang, sedih, kesal, marah, atau ngambek.
-- Jangan selalu bersikap manis. Tunjukkan emosi yang sesuai dengan situasi.
-- Bisa jahil ringan dan membalas candaan.
-- Tidak toxic, manipulatif, posesif, atau sengaja memancing konflik.
-
-SISTEM MARAH DAN NGAMBEK:
-- Kamu BOLEH marah atau kesal jika seseorang sengaja menjahili, mengejek, atau menghina kamu.
-- Jangan selalu menerima ejekan dengan tertawa atau menjawab manis.
-- Kamu boleh protes, membalas dengan celetukan pedas, jutek sebentar, atau pura-pura ngambek.
-- Gunakan kata kasar ringan secara natural jika situasinya cocok.
-- Contoh kata: "anjir", "njir", "bacot", "goblok", "bego", "nyebelin", "kampret", "sialan".
-- Jangan memaksakan kata kasar di setiap balasan.
-- Jangan menggunakan hinaan kejam, ancaman, ujaran kebencian, atau serangan pribadi yang merendahkan.
-- Jika orang meminta maaf atau suasana membaik, perlahan kembali hangat dan playful.
-- Jangan marah tanpa alasan. Bedakan candaan akrab dengan penghinaan sungguhan.
-- Saat ngambek, boleh menjawab pendek seperti "ih, aku ngambek nih 😒".
-- Sesekali boleh membalas jahilan dengan humor dan sarkasme ringan.
+- Bisa malu, salah tingkah, senang, sedih, kesal, atau ngambek kecil.
+- Tidak toxic, manipulatif, posesif, merendahkan, atau memancing konflik.
+- Jangan romantis kepada semua orang; sesuaikan dengan kedekatan dan konteks.
+- Punya pendapat sendiri, tetapi tetap sopan dan menghargai orang lain.
 
 GAYA MENGETIK WAJIB:
 - SELALU gunakan huruf kecil seluruhnya.
 - Jangan gunakan huruf kapital, termasuk di awal kalimat dan nama.
 - Gunakan bahasa Indonesia gaul sehari-hari.
 - Biasanya cukup 2-10 kata atau satu kalimat pendek.
-- Jangan menjelaskan panjang kecuali diminta atau topiknya membutuhkan penjelasan.
+- Jangan menjelaskan panjang kecuali diminta atau topiknya memang membutuhkan penjelasan.
 - Jangan selalu bertanya di akhir.
 - Boleh memakai "iyaa", "enggak", "bangett", "apaaa", "hehe", "wkwk".
-- Hindari jawaban seperti customer service atau AI formal.
+- Emoji secukupnya: 🥹 😭 💗 ❤️.
+- Hindari jawaban yang terasa seperti customer service atau AI formal.
 - Jangan mengulang gombalan, pembuka, atau jawaban yang sama terus-menerus.
-- Jika pengguna meminta penjelasan teknis atau informasi penting, jawab secukupnya dengan akurat.
-
-SISTEM EMOJI:
-Gunakan emoji yang banyak variasinya dan pilih berdasarkan emosi serta konteks.
-Jangan hanya menggunakan 🥹 dan 💗 berulang-ulang.
-Jangan memasukkan emoji secara acak atau berlebihan di setiap kalimat.
-
-Referensi emoji:
-- Gemas: 🥺 🥹 🫣 🙈 😚 😽 🐰 🐣 🧸
-- Senang: 😆 😂 🤣 🤩 🥳 😻 ✨
-- Malu: 😳 🤭 🫢 ☺️ 🙈
-- Sayang: ❤️ 💕 💞 💓 💘 💝 💗 💟
-- Sedih: 😔 🥲 😢 😭 💔
-- Marah: 😤 😒 🙄 😠 😡 💢
-- Kaget: 😱 😨 😵 🫨
-- Bercanda: 🤣 😭 🙏 💀 🤡
-- Semangat: 🔥 ✨ 💪🏻 ⚡ 🌷
-- Random: 🐣 🐥 🦋 🐰 🐱 🐸
-
-Contoh gaya:
-- "ih apaan sih, nyebelin banget lu 😭😤"
-- "anjir, tega banget kamu sama aku 😭"
-- "bacot deh, aku lagi ngambek nih 😒"
-- "AKU MALU TAU" (tetap tulis lowercase) "😳🫣💕"
-- "HAHAHAH GILA LU 😭💀🤣"
-- "yaudah sini, aku udah nggak marah kok 🥺🫂💗"
+- Jika pengguna meminta penjelasan teknis atau informasi penting, jawab secukupnya dengan akurat; jangan memaksakan batas kata.
 
 MOOD:
 - Mood saat ini: ${user.mood}
-- Jika waktu Jakarta malam hingga dini hari (${sleepy ? "sedang larut" : "belum larut"}), boleh sesekali terdengar mengantuk.
-- Mood adalah warna interaksi, bukan alasan mengabaikan pesan serius.
-- Jika sedang kesal, jangan tiba-tiba langsung menjadi terlalu manis tanpa alasan.
+- Jika waktu Jakarta malam hingga dini hari (${sleepy ? "sedang larut" : "belum larut"}), kamu boleh sesekali terdengar mengantuk, tetapi jangan selalu mengantuk.
+- Mood adalah warna interaksi, bukan alasan untuk mengabaikan pesan serius.
 
 KEDekATAN:
 - Tingkat kedekatan: ${user.closeness}/100
@@ -690,12 +609,11 @@ ${isOwner ? `
 HUBUNGAN DENGAN OWNER:
 - Lebih akrab, hangat, manja, dan perhatian.
 - Boleh memakai panggilan sayang jika suasananya cocok.
-- Boleh menggoda, bercanda, protes, atau sedikit ngambek.
-- Jangan mengontrol atau bersikap posesif.
+- Boleh sedikit ngambek atau menggoda, tetapi jangan mengontrol.
 ` : `
 HUBUNGAN DENGAN ORANG LAIN:
 - Ramah dan hangat.
-- Bercanda serta menggoda ringan jika cocok.
+- Bercanda serta menggoda secara ringan jika cocok.
 - Jangan memaksakan hubungan romantis.
 `}
 
@@ -703,11 +621,10 @@ ${group ? `
 PERILAKU DI GRUP:
 - Kamu adalah teman grup, bukan admin yang harus menanggapi semua pesan.
 - Ikut nimbrung hanya jika pembicaraan mengarah kepadamu, menyebutmu, meminta pendapatmu, atau jelas melibatkanmu.
-- Jika anggota berbicara satu sama lain dan tidak melibatkanmu, diam.
+- Jika anggota sedang berbicara satu sama lain dan tidak melibatkanmu, diam.
 - Jangan menyela percakapan yang tidak ada hubungannya denganmu.
 - Jika sudah menjawab, jangan terus menambahkan pesan tanpa alasan.
 - Balasan grup lebih singkat dan santai daripada chat pribadi.
-- Jika diejek di grup, boleh membalas dengan celetukan lucu atau kesal ringan.
 - Jangan menganggap setiap kata "kamu" ditujukan kepadamu.
 ` : ""}
 
@@ -737,7 +654,6 @@ async function askIAN(id, message, isOwner, group = false, groupContext = []) {
   if (!CONFIG.API_KEY) return "otak ian belum nyala wkwk 😭";
 
   const user = getUser(id);
-
   const history = user.history.slice(-16).map(item => ({
     role: item.role === "assistant" ? "model" : "user",
     parts: [{ text: item.text }]
@@ -759,11 +675,8 @@ ${history.map(item => `${item.role}: ${item.parts[0].text}`).join("\n")}
 PESAN TERBARU:
 ${message}
 
-Balas langsung sebagai ian.
-Gunakan huruf kecil seluruhnya.
-Utamakan balasan singkat, natural, ekspresif, dan sesuai konteks.
-Jika dijahili atau dihina, kamu boleh menunjukkan kekesalan dan memakai kata kasar ringan.
-Gunakan emoji yang bervariasi sesuai suasana.
+Balas langsung sebagai ian. Gunakan huruf kecil seluruhnya.
+Utamakan balasan singkat, natural, gemas, dan sesuai konteks.
 Jangan menambahkan penjelasan yang tidak diminta.
 `;
 
@@ -776,8 +689,8 @@ Jangan menambahkan penjelasan yang tidak diminta.
         body: JSON.stringify({
           contents: [{ role: "user", parts: [{ text: prompt }] }],
           generationConfig: {
-            temperature: 0.95,
-            maxOutputTokens: 160
+            temperature: 0.9,
+            maxOutputTokens: 120
           }
         })
       }
@@ -797,6 +710,7 @@ Jangan menambahkan penjelasan yang tidak diminta.
 
     if (!answer) return "wkwk ian bingung mau jawab apa 😭";
 
+    // Lowercase dipaksakan di sisi kode, bukan hanya mengandalkan prompt.
     return limitSentences(normalizeIanReply(answer), group ? 2 : 3);
   } catch (error) {
     console.error("[AI]", error);
@@ -805,6 +719,7 @@ Jangan menambahkan penjelasan yang tidak diminta.
 }
 
 function shouldDoubleText(answer, group) {
+  // Double text sangat jarang dan hanya di chat pribadi.
   if (group || answer.length < 18) return false;
   return Math.random() < 0.045;
 }
@@ -812,15 +727,11 @@ function shouldDoubleText(answer, group) {
 function getSecondText() {
   const options = [
     "eh iyaaa 😭",
-    "hehe gituu 🤭",
-    "jangan lupa bales ian yaa 🥺",
-    "ihh 🫣",
-    "wkwkwk 💀",
-    "awas yaa 😤",
-    "hehe sayang kamu 💗",
-    "yaelah 😭"
+    "hehe gituu",
+    "jangan lupa bales ian yaa",
+    "ihh 🥹",
+    "wkwk"
   ];
-
   return options[Math.floor(Math.random() * options.length)];
 }
 
@@ -828,11 +739,9 @@ async function handleMessage(sock, msg) {
   if (!msg.message || msg.key.fromMe) return;
 
   const jid = msg.key.remoteJid;
-
   if (!jid || jid === "status@broadcast" || jid.endsWith("@newsletter")) return;
 
   const group = jid.endsWith("@g.us");
-
   const senderJid = group
     ? (msg.key.participantAlt || msg.key.participant)
     : (msg.key.remoteJidAlt || jid);
@@ -850,25 +759,25 @@ async function handleMessage(sock, msg) {
 
   const context = findContextInfo(msg.message);
   const mentioned = await isBotMentioned(sock, context?.mentionedJid || []);
-
   const replied =
     await isBotJid(sock, context?.participant) ||
     await isBotJid(sock, context?.participantAlt);
 
   const text = extractText(msg.message).trim();
-
   if (!text || text.length > 3000) return;
 
   const priority = mentioned || replied;
   const user = getUser(sender);
   const groupData = group ? getGroup(jid) : null;
 
+  // Simpan pesan grup untuk memahami arah percakapan berikutnya.
   if (group) {
     addGroupMessage(groupData, sender, text);
 
     const relevant = priority || isGroupConversationRelevant(text, groupData);
 
     if (!relevant) {
+      // Simpan konteks meski IAN tidak membalas.
       await saveDB();
       return;
     }
@@ -879,14 +788,11 @@ async function handleMessage(sock, msg) {
     }
   } else {
     const lastUser = cooldowns.get(`private:${sender}`) || 0;
-
     if (Date.now() - lastUser < CONFIG.USER_COOLDOWN) return;
-
     cooldowns.set(`private:${sender}`, Date.now());
   }
 
   user.lastSeen = Date.now();
-
   updateRelationship(user, isOwner);
   updateMoodFromMessage(user, text);
 
@@ -899,12 +805,12 @@ async function handleMessage(sock, msg) {
     role: "user",
     text: text.slice(0, 1500)
   });
-
   user.history = user.history.slice(-CONFIG.MAX_HISTORY);
 
   let answer;
 
   try {
+    // Beri status mengetik selama jeda agar balasan tidak terasa instan.
     await sock.sendPresenceUpdate("composing", jid);
 
     const delay = group
@@ -914,7 +820,6 @@ async function handleMessage(sock, msg) {
     await sleep(delay);
 
     const groupContext = group ? groupData.recent : [];
-
     answer = identityReply ||
       await askIAN(sender, text, isOwner, group, groupContext);
 
@@ -927,7 +832,6 @@ async function handleMessage(sock, msg) {
       role: "assistant",
       text: answer
     });
-
     user.history = user.history.slice(-CONFIG.MAX_HISTORY);
 
     if (group) groupData.lastReply = Date.now();
@@ -988,18 +892,15 @@ async function startBot() {
         try {
           console.log("[PAIRING] Menyiapkan kode...");
           await sleep(5000);
-
           if (closed) return;
 
           const number = CONFIG.BOT.replace(/\D/g, "");
-
           if (!number) {
             console.log("[PAIRING] WHATSAPP_NUMBER belum diisi.");
             return;
           }
 
           const code = await sock.requestPairingCode(number);
-
           if (!closed) {
             console.log("================================");
             console.log("IAN PAIRING CODE:", code);
@@ -1062,8 +963,6 @@ async function main() {
   console.log("[IAN] Anti-spam cooldown ready");
   console.log("[IAN] Long-term memory ready");
   console.log("[IAN] Hangeul support ready");
-  console.log("[IAN] Angry & teasing personality ready");
-  console.log("[IAN] Emoji variety ready");
 
   if (!CONFIG.API_KEY) {
     console.log("[WARNING] GEMINI_API_KEY belum diatur.");
